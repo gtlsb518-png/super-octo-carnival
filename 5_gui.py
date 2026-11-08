@@ -294,7 +294,7 @@ _disable_console_quickedit()
 #   (측정: 200봉이면 UT 방향이 5%, 진입 신호가 2.5% 시점에서 트레이딩뷰(긴 기록)와 다름 → 499봉이면 0.02%)
 #   499 = 바이낸스 조회 무게가 200봉과 같은(2) 최대 개수
 SIGNAL_BARS = 499
-BOT_VERSION = '2026-11-01'   # 화면 제목·켤 때 콘솔에 표시 (어느 파일로 돌고 있는지 확인용)
+BOT_VERSION = '2026-11-08'   # 화면 제목·켤 때 콘솔에 표시 (어느 파일로 돌고 있는지 확인용)
 
 _INTERVAL_MS = {'1m': 60_000, '3m': 180_000, '5m': 300_000, '15m': 900_000, '30m': 1_800_000,
                 '1h': 3_600_000, '2h': 7_200_000, '4h': 14_400_000, '6h': 21_600_000,
@@ -1798,12 +1798,12 @@ def coin_amount(symbol):
 SIGNAL_MODES = ('ut_close', 'live', 'confirmed')
 REENTRY_MODES = ('next_bar', 'immediate')
 try:
-    LEVERAGE = int(getattr(_cfgmod, 'LEVERAGE', 5))
+    LEVERAGE = int(getattr(_cfgmod, 'LEVERAGE', 3))
     if not 1 <= LEVERAGE <= 20:
         raise ValueError(f"LEVERAGE={LEVERAGE} (1~20만 가능)")
 except Exception as _e:
-    print(f"⚠️ 레버리지 설정 오류({_e}) → 5배")
-    LEVERAGE = 5
+    print(f"⚠️ 레버리지 설정 오류({_e}) → 3배")
+    LEVERAGE = 3
 try:
     SIGNAL_MODE = str(getattr(_cfgmod, 'SIGNAL_MODE', 'ut_close')).strip().lower()
 except Exception:
@@ -1839,12 +1839,22 @@ if EXIT_MODE not in ('tp', 'switch'):
 # 🕒 매매 봉 (1_config.py 의 TIMEFRAME). 신호·스위칭은 이 봉 기준 (ADX 는 ADX_TIMEFRAME)
 TIMEFRAMES = ('5m', '15m', '30m', '1h', '2h', '4h')
 try:
-    TIMEFRAME = str(getattr(_cfgmod, 'TIMEFRAME', '15m')).strip().lower()
+    TIMEFRAME = str(getattr(_cfgmod, 'TIMEFRAME', '1h')).strip().lower()
 except Exception:
-    TIMEFRAME = '15m'
+    TIMEFRAME = '1h'
 if TIMEFRAME not in TIMEFRAMES:
-    print(f"⚠️ TIMEFRAME='{TIMEFRAME}' 은 없는 값 ({'/'.join(TIMEFRAMES)}) → '15m'")
-    TIMEFRAME = '15m'
+    print(f"⚠️ TIMEFRAME='{TIMEFRAME}' 은 없는 값 ({'/'.join(TIMEFRAMES)}) → '1h'")
+    TIMEFRAME = '1h'
+# 📄 예전 1_config.py 를 그대로 쓰면(키 때문에 설정 파일만 안 바꾼 경우) 봉·배율이 예전 값으로 돈다 → 크게 알림
+_cfg_missing = [k for k in ('TIMEFRAME', 'LEVERAGE', 'UT_KEY', 'UT_ATR') if not hasattr(_cfgmod, k)]
+if _cfg_missing:
+    print("=" * 60)
+    print(f"⚠️ 1_config.py 에 {', '.join(_cfg_missing)} 줄이 없습니다 — 예전 설정 파일 같습니다.")
+    print(f"   지금 돌아가는 값: {TIMEFRAME} · {LEVERAGE}배 (빠진 값은 기본값 1시간봉 · 3배 · UT 15/5)")
+    if TIMEFRAME != '1h':
+        print(f"   ❗ 매매 봉이 {TIMEFRAME} 입니다. 1시간봉으로 하려면 1_config.py 에 TIMEFRAME = \"1h\"")
+    print("   새 압축파일의 1_config.py 에서 그 줄들을 복사해 넣으세요.")
+    print("=" * 60)
 TF_TEXT = {'5m': '5분봉', '15m': '15분봉', '30m': '30분봉', '1h': '1시간봉', '2h': '2시간봉', '4h': '4시간봉'}
 # 📈 UT Bot 값 (1_config.py 의 UT_KEY / UT_ATR) — 기본 15 / 5
 try:
