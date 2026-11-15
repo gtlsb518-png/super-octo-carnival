@@ -75,18 +75,95 @@ def _pick_keys(cfg, testnet):
     return k, s, src
 
 
+def _pick_from_map(d, testnet):
+    """settings.json(dict)에서 모드에 맞는 키 한 쌍을 고른다 (UI 로 저장한 값)."""
+    if testnet:
+        k = _clean_key(d.get('testnet_api_key', ''))
+        s = _clean_key(d.get('testnet_api_secret', ''))
+        src = '테스트넷 키'
+    else:
+        k = _clean_key(d.get('mainnet_api_key', ''))
+        s = _clean_key(d.get('mainnet_api_secret', ''))
+        src = '메인넷 키'
+    if not (k and s):
+        k2 = _clean_key(d.get('api_key', ''))
+        s2 = _clean_key(d.get('api_secret', ''))
+        if k2 and s2:
+            return k2, s2, '공용 키'
+    return k, s, src
+
+
+def current_keys():
+    """화면 'API 키' 창에 채워 넣을 지금 값 → dict(testnet, testnet_api_key, …, mainnet_…, source)."""
+    out = {'testnet': True, 'testnet_api_key': '', 'testnet_api_secret': '',
+           'mainnet_api_key': '', 'mainnet_api_secret': '', 'source': '1_config.py'}
+    if os.path.exists(SETTINGS_FILE):
+        try:
+            with open(SETTINGS_FILE, 'r', encoding='utf-8') as f:
+                s = json.load(f)
+            out['source'] = 'settings.json'
+            out['testnet'] = bool(s.get('testnet', True))
+            for key in ('testnet_api_key', 'testnet_api_secret', 'mainnet_api_key', 'mainnet_api_secret'):
+                out[key] = str(s.get(key, '') or '')
+            # 예전 단일 키만 있던 settings.json 호환
+            if not any(out[k] for k in ('testnet_api_key', 'mainnet_api_key')) and s.get('api_key'):
+                slot = 'testnet' if out['testnet'] else 'mainnet'
+                out[f'{slot}_api_key'] = str(s.get('api_key', ''))
+                out[f'{slot}_api_secret'] = str(s.get('api_secret', ''))
+            return out
+        except Exception:
+            pass
+    try:
+        c = importlib.import_module('1_config')
+        out['testnet'] = bool(getattr(c, 'TESTNET', True))
+        for key in ('testnet_api_key', 'testnet_api_secret', 'mainnet_api_key', 'mainnet_api_secret'):
+            out[key] = _clean_key(getattr(c, key.upper(), ''))
+        if not out['testnet_api_key'] and not out['mainnet_api_key']:
+            k = _clean_key(getattr(c, 'API_KEY', '')); s2 = _clean_key(getattr(c, 'API_SECRET', ''))
+            slot = 'testnet' if out['testnet'] else 'mainnet'
+            out[f'{slot}_api_key'] = k; out[f'{slot}_api_secret'] = s2
+    except Exception:
+        pass
+    return out
+
+
+def save_api_keys(testnet, tn_key, tn_sec, mn_key, mn_sec):
+    """화면에서 입력한 키를 settings.json 에 저장 (프로그램을 껐다 켜면 적용)."""
+    s = {}
+    if os.path.exists(SETTINGS_FILE):
+        try:
+            with open(SETTINGS_FILE, 'r', encoding='utf-8') as f:
+                s = json.load(f)
+        except Exception:
+            s = {}
+    s['testnet'] = bool(testnet)
+    s['testnet_api_key'] = str(tn_key or '').strip()
+    s['testnet_api_secret'] = str(tn_sec or '').strip()
+    s['mainnet_api_key'] = str(mn_key or '').strip()
+    s['mainnet_api_secret'] = str(mn_sec or '').strip()
+    s.setdefault('fee_rate', 0.0004)
+    # 활성 키도 같이 기록 (다른 코드 호환)
+    s['api_key'], s['api_secret'], _ = _pick_from_map(s, bool(testnet))
+    s.pop('_disabled_warning', None)
+    with open(SETTINGS_FILE, 'w', encoding='utf-8') as f:
+        json.dump(s, f, ensure_ascii=False, indent=2)
+
+
 def load_settings():
     # 🔥 settings.json이 있으면 그게 우선 → 1_config.py 수정이 반영 안 되는 함정 방지용 경고
     if os.path.exists(SETTINGS_FILE):
         try:
             with open(SETTINGS_FILE, 'r', encoding='utf-8') as f:
                 s = json.load(f)
+            testnet = bool(s.get('testnet', True))
+            key, secret, src = _pick_from_map(s, testnet)
             print("=" * 60)
-            print(f"⚠️ '{SETTINGS_FILE}' 파일이 있어 이 설정을 사용합니다.")
-            print("   → 1_config.py를 수정해도 반영되지 않습니다!")
-            print(f"   → 1_config.py로 돌리려면 {SETTINGS_FILE} 파일을 삭제하세요.")
-            print(f"   현재 모드: {'테스트넷(모의)' if s.get('testnet', True) else '🔴 메인넷(실거래)'}")
+            print(f"🔑 설정: settings.json (화면 'API 키' 창에서 저장한 값)")
+            print(f"   모드: {'테스트넷(모의)' if testnet else '🔴 메인넷(실거래)'}   |   사용 키: {src}   |   API Key: {key[:6]}...{key[-4:] if len(key) > 10 else ''}")
+            print(f"   → 1_config.py 로 돌리려면 {SETTINGS_FILE} 파일을 삭제하세요.")
             print("=" * 60)
+            s['api_key'], s['api_secret'], s['testnet'] = key, secret, testnet
+            s.setdefault('fee_rate', 0.0004)
             return s
         except Exception as e:
             print(f"⚠️ {SETTINGS_FILE} 읽기 실패({e}) → 1_config.py 사용")
@@ -4623,6 +4700,85 @@ class App:
                if getattr(self, '_skipped_coins', None) else "")
         )
     
+    def open_api_key_dialog(self):
+        """🔑 메인넷·테스트넷 API 키를 화면에서 입력 (settings.json 에 저장, 껐다 켜면 적용)."""
+        cur = current_keys()
+        d = tk.Toplevel(self.root)
+        d.title("🔑 API 키 설정")
+        d.configure(bg='#2d2d2d')
+        d.geometry("640x560")
+        d.transient(self.root)
+        d.grab_set()
+
+        tk.Label(d, text="메인넷 키와 테스트넷 키를 따로 넣어 둘 수 있습니다.",
+                 bg='#2d2d2d', fg='#ffffff', font=('Arial', 12, 'bold')).pack(pady=(14, 2))
+        tk.Label(d, text="아래 '모드'가 실제로 어느 키로 돌릴지 정합니다. 껐다 켜면 적용됩니다.",
+                 bg='#2d2d2d', fg='#bbbbbb', font=('Arial', 10)).pack(pady=(0, 10))
+
+        mode_var = tk.StringVar(value=('testnet' if cur['testnet'] else 'mainnet'))
+        mframe = tk.Frame(d, bg='#2d2d2d'); mframe.pack(pady=4)
+        tk.Label(mframe, text="모드:", bg='#2d2d2d', fg='#ffffff', font=('Arial', 11, 'bold')).pack(side='left', padx=6)
+        tk.Radiobutton(mframe, text="테스트넷(모의)", variable=mode_var, value='testnet',
+                       bg='#2d2d2d', fg='#00ff88', selectcolor='#1e1e1e', font=('Arial', 11), activebackground='#2d2d2d').pack(side='left', padx=6)
+        tk.Radiobutton(mframe, text="🔴 메인넷(실거래)", variable=mode_var, value='mainnet',
+                       bg='#2d2d2d', fg='#ff6666', selectcolor='#1e1e1e', font=('Arial', 11), activebackground='#2d2d2d').pack(side='left', padx=6)
+
+        entries = {}
+
+        def field(parent, label, key, color):
+            tk.Label(parent, text=label, bg='#2d2d2d', fg=color, font=('Arial', 10, 'bold')).pack(anchor='w', padx=20, pady=(8, 0))
+            e = tk.Entry(parent, font=('Consolas', 10), width=70, show='*', bg='#1e1e1e', fg='#ffffff', insertbackground='#ffffff')
+            e.pack(padx=20, fill='x')
+            e.insert(0, cur.get(key, '') or '')
+            entries[key] = e
+
+        box = tk.Frame(d, bg='#2d2d2d'); box.pack(fill='both', expand=True)
+        field(box, "테스트넷 API Key  (testnet.binancefuture.com)", 'testnet_api_key', '#00ff88')
+        field(box, "테스트넷 API Secret", 'testnet_api_secret', '#00ff88')
+        field(box, "메인넷 API Key  (binance.com · 선물 거래 권한)", 'mainnet_api_key', '#ff8888')
+        field(box, "메인넷 API Secret", 'mainnet_api_secret', '#ff8888')
+
+        show_var = tk.BooleanVar(value=False)
+
+        def toggle_show():
+            for e in entries.values():
+                e.config(show='' if show_var.get() else '*')
+        tk.Checkbutton(d, text="키 보이기", variable=show_var, command=toggle_show,
+                       bg='#2d2d2d', fg='#ffffff', selectcolor='#1e1e1e', font=('Arial', 10), activebackground='#2d2d2d').pack(pady=(6, 0))
+
+        msg = tk.Label(d, text=f"지금 설정 위치: {cur['source']}", bg='#2d2d2d', fg='#888888', font=('Arial', 9))
+        msg.pack(pady=(2, 0))
+
+        def do_save():
+            testnet = (mode_var.get() == 'testnet')
+            tn_k = entries['testnet_api_key'].get().strip()
+            tn_s = entries['testnet_api_secret'].get().strip()
+            mn_k = entries['mainnet_api_key'].get().strip()
+            mn_s = entries['mainnet_api_secret'].get().strip()
+            need_k, need_s = (tn_k, tn_s) if testnet else (mn_k, mn_s)
+            if not (need_k and need_s):
+                kind = '테스트넷' if testnet else '메인넷'
+                CustomMessageBox.showwarning("API 키", f"선택한 모드({kind})의 키·시크릿을 둘 다 넣어주세요.")
+                return
+            try:
+                save_api_keys(testnet, tn_k, tn_s, mn_k, mn_s)
+            except Exception as e:
+                CustomMessageBox.showwarning("API 키", f"저장 실패:\n{e}")
+                return
+            d.destroy()
+            CustomMessageBox.showinfo("API 키 저장됨",
+                f"저장했습니다 (settings.json).\n\n"
+                f"모드: {'테스트넷(모의)' if testnet else '🔴 메인넷(실거래)'}\n"
+                f"키: {need_k[:6]}…{need_k[-4:]}\n\n"
+                f"⚠️ 프로그램을 껐다 켜면 이 키로 연결됩니다.\n"
+                f"   (돌고 있는 봇이 있으면 먼저 ⏹️ 전체 종료 후 껐다 켜세요.)")
+
+        btns = tk.Frame(d, bg='#2d2d2d'); btns.pack(pady=12)
+        tk.Button(btns, text="저장", command=do_save, bg='#0066cc', fg='#ffffff',
+                  font=('Arial', 11, 'bold'), width=12, pady=4).pack(side='left', padx=8)
+        tk.Button(btns, text="취소", command=d.destroy, bg='#555555', fg='#ffffff',
+                  font=('Arial', 11, 'bold'), width=12, pady=4).pack(side='left', padx=8)
+
     def _auto_reconnect(self):
         """자동 재연결 — 이전 세션 이어받기"""
         print("🔄 자동 재연결 시작...")
@@ -5024,6 +5180,11 @@ class App:
                                            bg='#2d6a4f', fg='#ffffff', font=('Arial', 11, 'bold'),
                                            width=20, pady=5)
         self.exit_mode_all_btn.pack(side='left', padx=5)
+
+        # 🔑 API 키 입력 창 (메인넷·테스트넷 따로)
+        tk.Button(self.tab_frame, text="🔑 API 키", command=self.open_api_key_dialog,
+                  bg='#444444', fg='#ffffff', font=('Arial', 11, 'bold'),
+                  width=10, pady=5).pack(side='left', padx=5)
 
         # 🪙 코인 탭 — 전체 버튼 줄 아래, 2줄로 나눠서 (버튼이 늘어 한 줄이면 잘렸음)
         self.coin_tab_frame = tk.Frame(self.root, bg='#2d2d2d')
