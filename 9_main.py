@@ -24,11 +24,21 @@ import threading
 import faulthandler
 from datetime import datetime
 
-BASE_DIR = os.path.dirname(os.path.abspath(__file__))
-# 📂 어디서 실행하든(바로가기·VS Code·다른 폴더) 엑셀·통계·설정 파일은 항상 이 프로그램 폴더에 저장
-os.chdir(BASE_DIR)
-if BASE_DIR not in sys.path:
-    sys.path.insert(0, BASE_DIR)
+# 📂 exe 로 묶었을 때(frozen)는 설정·엑셀·사용권 파일을 exe 가 있는 폴더에서 읽고 쓴다.
+#    코드(.py)는 exe 안에 들어 있어도, 1_config.py·license.key·엑셀은 exe 옆에 두고 고칠 수 있게.
+if getattr(sys, 'frozen', False):
+    APP_DIR = os.path.dirname(os.path.abspath(sys.executable))   # exe 가 있는 폴더
+    BASE_DIR = getattr(sys, '_MEIPASS', APP_DIR)                 # 묶인 코드가 풀리는 폴더
+else:
+    APP_DIR = BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+# 어디서 실행하든(바로가기·VS Code·다른 폴더) 엑셀·통계·설정 파일은 항상 이 폴더에 저장
+os.chdir(APP_DIR)
+# exe 옆의 1_config.py 가 묶인 기본 설정보다 우선하도록 APP_DIR 을 맨 앞에
+for _p in (BASE_DIR, APP_DIR):
+    if _p and _p in sys.path:
+        sys.path.remove(_p)
+    if _p:
+        sys.path.insert(0, _p)
 
 # 🔢 프로그램 번호 — 1 = 코인 1~10번, 2 = 코인 11~20번
 #    프로그램2 폴더의 이 파일은 2로 되어 있습니다. 나머지 파일은 1번과 완전히 같습니다.
@@ -289,8 +299,50 @@ print("=" * 60)
 print()
 
 
+# ==================== 사용권(사용기한) 검사 ====================
+def _license_gate():
+    """license_core.PUBLIC_KEY_HEX 가 설정돼 있을 때만 검사. 안 맞으면 안내 후 종료.
+    공개키가 비어 있으면(=아직 배포 설정 안 함) 그냥 통과해서 지금처럼 돌아간다."""
+    try:
+        import license_core as _lic
+    except Exception:
+        return   # 모듈이 없으면 검사 생략 (예전처럼 동작)
+    if not _lic.enabled():
+        return
+    try:
+        r = _lic.check()
+    except Exception as e:
+        print(f"⚠️ 사용권 확인 중 오류: {e}")
+        return   # 검사 자체가 실패하면 막지 않는다 (오탐으로 멈추지 않게)
+    if r.get('ok'):
+        if r.get('info'):
+            print(f"🔑 사용권 확인됨 — {_lic.summary(r['info'])}" + ("" if r.get('online') else "  (인터넷 시간 확인 실패, 로컬 시각 사용)"))
+        # 기한은 지났지만 'readonly' 모드면 켜지되 새 진입만 막는다 (5_gui 가 참고)
+        return
+    # 검사 실패 → 안내 팝업 후 종료 (단, 만료 + readonly 모드는 켜되 매매만 막음)
+    if r.get('mode') == 'expired' and getattr(_lic, 'EXPIRE_MODE', 'lock') == 'readonly':
+        os.environ['BOT_LICENSE_READONLY'] = '1'
+        print(f"⏳ {r.get('reason', '사용기한 만료')} — 새 진입은 멈추고 화면만 열립니다.")
+        return
+    msg = r.get('reason', '사용권을 확인할 수 없습니다.')
+    print("=" * 60)
+    print("🔒 사용권 확인 실패")
+    print(msg)
+    print("=" * 60)
+    try:
+        import tkinter as _tk
+        from tkinter import messagebox as _mb
+        _r = _tk.Tk(); _r.withdraw()
+        _mb.showerror("사용권", msg)
+        _r.destroy()
+    except Exception:
+        pass
+    pause_and_exit(1)
+
+
 # ==================== 메인 실행 ====================
 def main():
+    _license_gate()
     app = None
     try:
         root = tk.Tk()

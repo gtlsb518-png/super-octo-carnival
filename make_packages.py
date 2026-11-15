@@ -18,14 +18,17 @@ import zipfile
 BASE = os.path.dirname(os.path.abspath(__file__))
 FILES = ['1_config.py', '2_api.py', '3_indicators.py', '4_bot.py', '5_gui.py',
          '6_gui_panels.py', '7_gui_controls.py', '8_gui_signals.py', '9_main.py',
+         'license_core.py',  # 🔒 사용권·사용기한 검사 (공개키 비어 있으면 검사 안 함)
          'telegram_bot.py', 'requirements.txt', 'README.md', '실행방법.md']
 EXTRA_1 = ['backtest.py', 'btc_1year.py', 'goldfib_bot.py', 'real_chart_check.py', 'testnet_book_check.py', 'signal_check.py', '비교_1시간_UT20.bat', '10월_다시돌리기.bat', 'EMA200_비교.bat']   # 별개 프로그램 (1번에만)
+# 🔑 사장님 전용 — 본인용(키포함) 압축의 프로그램1 폴더에만. 절대 배포하지 말 것.
+OWNER_ONLY = ['사용권_만들기.py', 'exe만들기.bat', '배포방법.md']
 PACKS = {1: '프로그램1_코인1-10', 2: '프로그램2_코인11-20'}
 # 3: '프로그램3_코인21-30'  ← 🚧 준비 중 (지금은 UNI 1개). 코인 다 정하면 주석 풀기
 
 
-def _add_program(z, num, name, keep_keys=False):
-    files = FILES + (EXTRA_1 if num == 1 else [])
+def _add_program(z, num, name, keep_keys=False, owner=False):
+    files = FILES + (EXTRA_1 if num == 1 else []) + (OWNER_ONLY if (owner and num == 1) else [])
     for f in files:
         with open(os.path.join(BASE, f), encoding='utf-8') as fh:
             text = fh.read()
@@ -55,7 +58,7 @@ def build_all_with_keys():
     out = os.path.join(BASE, 'dist', '바이낸스봇_전체_키포함.zip')
     with zipfile.ZipFile(out, 'w', zipfile.ZIP_DEFLATED) as z:
         for num, name in PACKS.items():
-            _add_program(z, num, name, keep_keys=True)
+            _add_program(z, num, name, keep_keys=True, owner=True)
     print(f'✅ {out}')
     return out
 
