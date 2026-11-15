@@ -47,6 +47,34 @@ import importlib
 
 SETTINGS_FILE = 'settings.json'
 
+def _clean_key(v):
+    """비어 있거나 안내문('여기에…', 'YOUR…')이면 빈 값으로 본다."""
+    s = str(v or '').strip()
+    if not s or s.startswith(('여기에', 'YOUR', 'your')):
+        return ''
+    return s
+
+
+def _pick_keys(cfg, testnet):
+    """지금 모드(테스트넷/메인넷)에 맞는 키 한 쌍을 고른다.
+    메인넷·테스트넷 키를 따로 넣어 두면 TESTNET 값만 바꿔도 알아서 그 키를 쓴다.
+    둘 다 없으면 예전 단일 키(API_KEY/API_SECRET)로 넘어간다."""
+    if testnet:
+        k = _clean_key(getattr(cfg, 'TESTNET_API_KEY', ''))
+        s = _clean_key(getattr(cfg, 'TESTNET_API_SECRET', ''))
+        src = '테스트넷 키'
+    else:
+        k = _clean_key(getattr(cfg, 'MAINNET_API_KEY', ''))
+        s = _clean_key(getattr(cfg, 'MAINNET_API_SECRET', ''))
+        src = '메인넷 키'
+    if not (k and s):
+        k2 = _clean_key(getattr(cfg, 'API_KEY', ''))
+        s2 = _clean_key(getattr(cfg, 'API_SECRET', ''))
+        if k2 and s2:
+            return k2, s2, '공용 키(API_KEY)'
+    return k, s, src
+
+
 def load_settings():
     # 🔥 settings.json이 있으면 그게 우선 → 1_config.py 수정이 반영 안 되는 함정 방지용 경고
     if os.path.exists(SETTINGS_FILE):
@@ -64,17 +92,19 @@ def load_settings():
             print(f"⚠️ {SETTINGS_FILE} 읽기 실패({e}) → 1_config.py 사용")
     try:
         _config = importlib.import_module('1_config')
-        mode = '테스트넷(모의)' if _config.TESTNET else '🔴 메인넷(실거래)'
-        key = getattr(_config, 'API_KEY', '')
+        testnet = bool(getattr(_config, 'TESTNET', True))
+        key, secret, src = _pick_keys(_config, testnet)
+        mode = '테스트넷(모의)' if testnet else '🔴 메인넷(실거래)'
         print("=" * 60)
         print(f"🔑 설정 파일: 1_config.py")
-        print(f"   모드: {mode}   |   API Key: {key[:6]}...{key[-4:] if len(key) > 10 else ''}")
-        if (not key or not getattr(_config, 'API_SECRET', '')
-                or key.startswith('여기에') or str(getattr(_config, 'API_SECRET', '')).startswith('여기에')):
-            print("   ❌ API 키가 비어 있습니다! 1_config.py 에 내 테스트넷(또는 메인넷) 키를 입력하세요.")
+        print(f"   모드: {mode}   |   사용 키: {src}   |   API Key: {key[:6]}...{key[-4:] if len(key) > 10 else ''}")
+        if not key or not secret:
+            kind = '테스트넷' if testnet else '메인넷'
+            kname = 'TESTNET_API_KEY / TESTNET_API_SECRET' if testnet else 'MAINNET_API_KEY / MAINNET_API_SECRET'
+            print(f"   ❌ {kind} 키가 비어 있습니다! 1_config.py 의 {kname} 에 {kind} 키를 넣으세요.")
         print("=" * 60)
-        return {'api_key': _config.API_KEY, 'api_secret': _config.API_SECRET,
-                'testnet': _config.TESTNET, 'fee_rate': _config.FEE_RATE}
+        return {'api_key': key, 'api_secret': secret,
+                'testnet': testnet, 'fee_rate': getattr(_config, 'FEE_RATE', 0.0004)}
     except Exception as e:
         print(f"❌ 1_config.py 로드 실패: {e}")
         return {'api_key': '', 'api_secret': '', 'testnet': True, 'fee_rate': 0.0004}

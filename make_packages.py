@@ -33,10 +33,13 @@ def _add_program(z, num, name, keep_keys=False, owner=False):
         with open(os.path.join(BASE, f), encoding='utf-8') as fh:
             text = fh.read()
         if f == '1_config.py' and not keep_keys:
-            # 🔑 저장소의 키를 압축에 넣지 않는다 (덮어쓰면 다른 계정으로 주문이 나가던 문제)
-            text, n1 = re.subn(r'^API_KEY = ".*"', 'API_KEY = "여기에_API_키"', text, flags=re.M)
-            text, n2 = re.subn(r'^API_SECRET = ".*"', 'API_SECRET = "여기에_시크릿_키"', text, flags=re.M)
-            assert n1 == 1 and n2 == 1, 'API 키 줄을 못 찾음'
+            # 🔑 저장소의 키(메인넷·테스트넷·공용)를 배포본에 넣지 않는다 (덮어쓰면 다른 계정으로 주문이 나가던 문제)
+            total = 0
+            for kname in ('TESTNET_API_KEY', 'TESTNET_API_SECRET', 'MAINNET_API_KEY',
+                          'MAINNET_API_SECRET', 'API_KEY', 'API_SECRET'):
+                text, n = re.subn(rf'^{kname} = ".*"', f'{kname} = ""', text, flags=re.M)
+                total += n
+            assert total >= 2, 'API 키 줄을 못 찾음'
         if f == '9_main.py':
             text, n = re.subn(r'^DEFAULT_PROGRAM = \d+', f'DEFAULT_PROGRAM = {num}', text, flags=re.M)
             assert n == 1, 'DEFAULT_PROGRAM 줄을 못 찾음'

@@ -5,22 +5,30 @@ API 키, 수수료, 트레이딩 파라미터 등 설정값
 """
 
 # ==================== API 설정 (여기서 수정!) ====================
-# ⚠️ 중요: API 키와 TESTNET 값을 반드시 '짝'으로 맞춰야 합니다!
+# 메인넷 키와 테스트넷 키를 '따로' 넣어 둘 수 있습니다.
+# TESTNET 값만 바꾸면 그 모드에 맞는 키로 자동으로 바뀝니다 (키를 다시 붙여넣을 필요 없음).
 #
-#   [테스트넷(모의)로 돌리기]
-#     · https://testnet.binancefuture.com 에서 발급받은 키 입력
-#     · TESTNET = True
+#   TESTNET = True   → 테스트넷(모의). TESTNET_API_KEY / TESTNET_API_SECRET 사용
+#                      · https://testnet.binancefuture.com 에서 발급
+#   TESTNET = False  → 메인넷(실거래). MAINNET_API_KEY / MAINNET_API_SECRET 사용
+#                      · https://www.binance.com 에서 발급 (선물 거래 권한 필요)
 #
-#   [메인넷(실거래)로 돌리기]
-#     · https://www.binance.com 에서 발급받은 키 입력 (선물 거래 권한 필요)
-#     · TESTNET = False        ← 이걸 안 바꾸면 실거래가 안 됩니다!
-#
-#   ※ 키 종류로 자동 판별하지 않습니다. TESTNET 값이 접속 서버를 결정합니다.
+#   ※ 키 종류로 자동 판별하지 않습니다. TESTNET 값이 어느 키·서버를 쓸지 정합니다.
 #   ※ 같은 폴더에 settings.json이 있으면 이 파일이 무시되니 삭제하세요.
 
-API_KEY = "GIfUkScBdtzxS9esHcaRe3ybEtyLn2BTslcwR4xhpggaTvhqILpivPefL7fn4Q1v"
-API_SECRET = "iRwvo3i9flRN0QaulpMS7CjkX5ginRsRtKmdL9GeEtLIEmRJUtPbu4TPdLHwXqMt"
 TESTNET = True  # True=테스트넷(모의), False=메인넷(실거래)
+
+# 테스트넷 키 (testnet.binancefuture.com)
+TESTNET_API_KEY = "GIfUkScBdtzxS9esHcaRe3ybEtyLn2BTslcwR4xhpggaTvhqILpivPefL7fn4Q1v"
+TESTNET_API_SECRET = "iRwvo3i9flRN0QaulpMS7CjkX5ginRsRtKmdL9GeEtLIEmRJUtPbu4TPdLHwXqMt"
+
+# 메인넷 키 (binance.com, 선물 거래 권한)
+MAINNET_API_KEY = ""
+MAINNET_API_SECRET = ""
+
+# (예전 호환) 위에서 모드에 맞는 키가 비어 있을 때만 이걸 씀. 보통은 비워 둡니다.
+API_KEY = ""
+API_SECRET = ""
 # ==================================================================
 
 # ==================== 📊 통계 기준일 ====================

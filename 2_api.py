@@ -16,9 +16,21 @@ import importlib
 #     아래 줄들은 1_config.py 에 적은 키를 '가져오는' 코드입니다.
 #     여기에 키를 직접 붙여넣으면 프로그램이 실행되지 않습니다.
 _config = importlib.import_module('1_config')
-API_KEY = getattr(_config, 'API_KEY', '')
-API_SECRET = getattr(_config, 'API_SECRET', '')
 TESTNET = getattr(_config, 'TESTNET', True)
+
+
+def _ck(v):
+    s = str(v or '').strip()
+    return '' if (not s or s.startswith(('여기에', 'YOUR', 'your'))) else s
+
+
+# 모드에 맞는 키 한 쌍 선택 (메인넷/테스트넷 따로 넣어 둘 수 있음, 없으면 예전 단일 키)
+if TESTNET:
+    API_KEY = _ck(getattr(_config, 'TESTNET_API_KEY', '')) or _ck(getattr(_config, 'API_KEY', ''))
+    API_SECRET = _ck(getattr(_config, 'TESTNET_API_SECRET', '')) or _ck(getattr(_config, 'API_SECRET', ''))
+else:
+    API_KEY = _ck(getattr(_config, 'MAINNET_API_KEY', '')) or _ck(getattr(_config, 'API_KEY', ''))
+    API_SECRET = _ck(getattr(_config, 'MAINNET_API_SECRET', '')) or _ck(getattr(_config, 'API_SECRET', ''))
 MAX_ORDER_RETRY = getattr(_config, 'MAX_ORDER_RETRY', 3)
 
 
