@@ -1,5 +1,7 @@
 # 바이낸스 선물 자동매매 봇
 
+> 🆕 **OKX 버전(15분봉)은 [`okx/`](okx/README.md) 폴더**에 따로 있습니다 (`cd okx && python 9_main.py`).
+
 UT Bot + EMA 크로스 신호 기반 바이낸스 USDT-M 선물 자동매매 프로그램 (tkinter GUI).
 
 ## 실행 방법
