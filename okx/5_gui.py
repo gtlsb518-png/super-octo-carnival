@@ -1116,6 +1116,8 @@ class OKXAPI:
                     'instId': r['instId'], 'ctVal': r.get('ctVal') or '1', 'lotSz': r.get('lotSz') or '1',
                     'minSz': r.get('minSz') or r.get('lotSz') or '1', 'tickSz': r.get('tickSz') or '0.0001',
                     'state': r.get('state', 'live'), 'maxMktSz': r.get('maxMktSz'),
+                    'lever': r.get('lever') or '', 'cat': str(r.get('instCategory') or '1'),
+                    'rule': r.get('ruleType') or 'normal', 'listTime': r.get('listTime') or '0',
                 }
             if inst:
                 self._inst = inst
@@ -1133,6 +1135,27 @@ class OKXAPI:
             return None
         i = self._inst.get(symbol.replace('/', '').upper())
         return bool(i and i.get('state') == 'live')
+
+    CAT_TEXT = {'1': '코인', '3': '주식', '4': '원자재'}
+
+    def all_symbols(self):
+        """이 서버에서 지금 거래되는 USDT 무기한 전부 → ['BTC/USDT', …] (코인 먼저, 이름순)"""
+        self._load_exchange_info()
+        rows = [(v.get('cat') != '1', k) for k, v in self._inst.items() if v.get('state') == 'live']
+        return [f"{k[:-4]}/USDT" for _, k in sorted(rows)]
+
+    def coin_kind(self, symbol):
+        """'코인' / '주식' / '원자재' (+ ' · 프리마켓')"""
+        i = self._info(symbol) or {}
+        t = self.CAT_TEXT.get(i.get('cat'), '기타')
+        return t + (' · 프리마켓' if i.get('rule') == 'pre_market' else '')
+
+    def max_leverage(self, symbol):
+        i = self._info(symbol) or {}
+        try:
+            return int(float(i.get('lever') or 0)) or None
+        except (TypeError, ValueError):
+            return None
 
     @staticmethod
     def _dec(x):
@@ -1389,7 +1412,32 @@ class OKXAPI:
 
     # ---------------------------------------------------------------- 주문
     def _place(self, symbol, side, sz, reduce_only=False, pos_side=None, cl_id=None):
-        """계약 수(sz) 로 시장가 주문 → OKX 응답 data[0] 또는 None"""
+        """계약 수(sz) 로 시장가 주문 → OKX 응답 data[0] 또는 None.
+        OKX 는 시장가 1회 최대 계약 수(maxMktSz)가 있어서 넘으면 나눠서 보낸다 (거절 51202 방지)"""
+        info = self._info(symbol) or {}
+        mx = self._dec(info['maxMktSz']) if info.get('maxMktSz') not in (None, '', '0') else None
+        if mx is not None and self._dec(sz) > mx:
+            from decimal import ROUND_DOWN
+            lot = self._dec(info.get('lotSz') or '1')
+            chunk = (mx / lot).to_integral_value(rounding=ROUND_DOWN) * lot
+            left, res = self._dec(sz), []
+            while left > 0:
+                part = min(left, chunk)
+                r = self._place_one(symbol, side, format(part.normalize(), 'f'), reduce_only, pos_side, None)
+                if r is None:
+                    break
+                res.append(r)
+                left -= part
+            if not res:
+                return None
+            print(f"[✂️ 나눠서 주문] {symbol}: {sz}계약 → 시장가 최대 {mx}계약씩 {len(res)}번"
+                  + ("" if left <= 0 else f" (남은 {left}계약 실패)"))
+            out = dict(res[-1])
+            out['_parts'] = [x.get('ordId') for x in res]
+            return out
+        return self._place_one(symbol, side, sz, reduce_only, pos_side, cl_id)
+
+    def _place_one(self, symbol, side, sz, reduce_only=False, pos_side=None, cl_id=None):
         body = {'instId': okx_inst(symbol), 'tdMode': 'isolated', 'side': side.lower(),
                 'ordType': 'market', 'sz': str(sz)}
         if self._hedge():
@@ -1428,11 +1476,16 @@ class OKXAPI:
         """주문 직후 체결가를 붙여서 OKX 모양으로 돌려준다 (시장가는 거의 바로 체결)"""
         out = {'orderId': r.get('ordId'), 'clientOrderId': r.get('clOrdId', ''),
                'symbol': symbol.replace('/', '').upper(), 'side': side.upper(), 'status': 'NEW', 'avgPrice': ''}
+        parts = r.get('_parts') or [r.get('ordId')]
         for _ in range(3):
             time.sleep(0.25)
-            od = self.get_order(symbol, r.get('ordId'))
-            if od and od.get('avgPrice'):
-                return od
+            ods = [self.get_order(symbol, oid) for oid in parts]
+            if all(od and od.get('avgPrice') for od in ods):
+                if len(ods) == 1:
+                    return ods[0]
+                q = sum(float(od['executedQty']) for od in ods)
+                avg = sum(float(od['avgPrice']) * float(od['executedQty']) for od in ods) / q if q else 0.0
+                return dict(ods[-1], avgPrice=str(avg), executedQty=str(q))
         return out
 
     def create_order(self, symbol, side, quantity, position_side=None, reduce_only=False):
@@ -2163,7 +2216,7 @@ if EXIT_MODE not in ('tp', 'switch'):
     EXIT_MODE = 'switch'
 
 # 🕒 매매 봉 (1_config.py 의 TIMEFRAME). 신호·스위칭은 이 봉 기준 (ADX 는 ADX_TIMEFRAME)
-TIMEFRAMES = ('5m', '15m', '30m', '1h', '2h', '4h')
+TIMEFRAMES = ('1m', '3m', '5m', '15m', '30m', '1h', '2h', '4h', '6h', '12h', '1d')   # OKX 가 주는 봉 전부
 try:
     TIMEFRAME = str(getattr(_cfgmod, 'TIMEFRAME', '15m')).strip().lower()
 except Exception:
@@ -2181,7 +2234,8 @@ if _cfg_missing:
         print(f"   ❗ 매매 봉이 {TIMEFRAME} 입니다. 15분봉으로 하려면 1_config.py 에 TIMEFRAME = \"15m\"")
     print("   새 압축파일의 1_config.py 에서 그 줄들을 복사해 넣으세요.")
     print("=" * 60)
-TF_TEXT = {'5m': '5분봉', '15m': '15분봉', '30m': '30분봉', '1h': '1시간봉', '2h': '2시간봉', '4h': '4시간봉'}
+TF_TEXT = {'1m': '1분봉', '3m': '3분봉', '5m': '5분봉', '15m': '15분봉', '30m': '30분봉', '1h': '1시간봉',
+           '2h': '2시간봉', '4h': '4시간봉', '6h': '6시간봉', '12h': '12시간봉', '1d': '일봉'}
 # 📈 UT Bot 값 (1_config.py 의 UT_KEY / UT_ATR) — 기본 15 / 5
 try:
     UT_KEY = float(getattr(_cfgmod, 'UT_KEY', 15))
@@ -7272,18 +7326,33 @@ class App:
     def add_coin_dialog(self):
         dialog = tk.Toplevel(self.root)
         dialog.title("코인 추가")
-        dialog.geometry("400x700")
+        dialog.geometry("460x820")
         dialog.configure(bg='#2d2d2d')
-        
-        tk.Label(dialog, text="코인:", bg='#2d2d2d', fg='#ffffff', font=('Arial', 11)).pack(pady=5)
-        coin_var = tk.StringVar(value='BTC/USDT')
-        ttk.Combobox(dialog, textvariable=coin_var, values=['BTC/USDT', 'ETH/USDT', 'SOL/USDT'],
-                    state='readonly', font=('Arial', 11)).pack(pady=5)
-        
+
+        # 🪙 OKX 에서 지금 거래되는 USDT 무기한 전부 (코인 → 주식 → 원자재 순). 글자를 치면 걸러짐
+        all_syms = []
+        try:
+            all_syms = self.api.all_symbols()
+        except Exception as e:
+            print(f"[코인 목록] 불러오기 실패: {e}")
+        have = {c['symbol'] for c in self.coins}
+        tk.Label(dialog, text=f"코인 (OKX USDT 무기한 {len(all_syms)}개 — 글자를 치면 걸러짐):",
+                 bg='#2d2d2d', fg='#ffffff', font=('Arial', 11)).pack(pady=5)
+        coin_var = tk.StringVar(value=next((x for x in all_syms if x not in have), 'BTC/USDT'))
+        coin_box = ttk.Combobox(dialog, textvariable=coin_var, values=all_syms, font=('Arial', 11), height=20)
+        coin_box.pack(pady=5)
+
+        def _filter(event=None):
+            t = coin_var.get().strip().upper().replace('/USDT', '').replace('USDT', '')
+            coin_box['values'] = [x for x in all_syms if x.startswith(t)] + [x for x in all_syms if t and t in x and not x.startswith(t)] if t else all_syms
+        coin_box.bind('<KeyRelease>', _filter)
+
         tk.Label(dialog, text="시간봉:", bg='#2d2d2d', fg='#ffffff', font=('Arial', 11)).pack(pady=5)
         tf_var = tk.StringVar(value=TIMEFRAME)  # 🕒 기본 = 1_config.py 의 TIMEFRAME
-        ttk.Combobox(dialog, textvariable=tf_var, values=['1m', '5m', '15m', '30m', '1h', '4h', '1d'],
+        ttk.Combobox(dialog, textvariable=tf_var, values=list(TIMEFRAMES),
                     state='readonly', font=('Arial', 11)).pack(pady=5)
+        tk.Label(dialog, text="   1m·3m·5m·15m·30m·1h·2h·4h·6h·12h·1d (1d = 일봉)", bg='#2d2d2d', fg='#888888',
+                 font=('Arial', 9)).pack()
         
         tk.Label(dialog, text="주문 금액 (USDT):", bg='#2d2d2d', fg='#ffffff', font=('Arial', 11)).pack(pady=5)
         amount_var = tk.StringVar(value='50')  # 기본 50
@@ -7295,6 +7364,63 @@ class App:
         lev_spin = tk.Spinbox(dialog, from_=1, to=20, textvariable=lev_var, font=('Arial', 11))
         lev_spin.pack(pady=5)
         
+        # 📏 이 코인에 실제로 진입되는지 (OKX 계약 단위·최소 수량·최대 레버리지)
+        unit_label = tk.Label(dialog, text="", bg='#2d2d2d', fg='#00ffff', font=('Consolas', 9), justify='left')
+        unit_label.pack(pady=5)
+        unit_state = {'ok': None, 'msg': ''}
+        price_cache = {}
+
+        def update_units(*args):
+            sym = coin_var.get().strip().upper()
+            if not sym.endswith('/USDT'):
+                sym = sym.replace('USDT', '') + '/USDT'
+            try:
+                amount, lev = float(amount_var.get()), int(lev_var.get())
+            except Exception:
+                unit_label.config(text="", fg='#00ffff'); return
+            ok, msg = check_entry(sym, amount, lev, price_cache.get(sym))
+            unit_state.update(ok=ok, msg=msg)
+            unit_label.config(text=msg, fg=('#00ff88' if ok else '#ff6666' if ok is False else '#ffaa00'))
+            if sym not in price_cache and self.api.is_tradable(sym):
+                def _fetch(s=sym):
+                    p = None
+                    try:
+                        p = self.api.get_trade_price(s)
+                    except Exception:
+                        pass
+                    if p:
+                        price_cache[s] = p
+                        try:
+                            dialog.after(0, update_units)
+                        except Exception:
+                            pass
+                threading.Thread(target=_fetch, daemon=True).start()
+
+        def check_entry(sym, amount, lev, price):
+            """→ (True/False/None, 안내문)"""
+            if self.api.is_tradable(sym) is False:
+                return False, f"❌ {sym} 는 이 서버({'모의거래' if self.api.testnet else '실거래'})에서 거래 안 됨"
+            u = self.api.qty_units(sym)
+            if u['src'] != '거래소':
+                return None, "⚠️ OKX 상품 정보를 아직 못 받음 (잠시 후 다시)"
+            mx = self.api.max_leverage(sym)
+            head = (f"{self.api.coin_kind(sym)} | 수량 단위 {u['step']}개 · 최소 {u['min']}개 · 호가 {u['tick']}"
+                    + (f" · 최대 {mx}배" if mx else ""))
+            if mx and lev > mx:
+                return False, head + f"\n❌ 레버리지 {lev}배는 안 됨 (이 코인 최대 {mx}배)"
+            if not price:
+                return None, head + "\n⏳ 가격 확인 중..."
+            qs, q = self.api.round_qty(sym, amount * lev / price)
+            min_in = self.min_entry_usdt(u, price, lev)
+            real = q * price
+            if q <= 0 or q < float(u['min']):
+                return False, head + f"\n❌ 진입 불가: 최소 진입금 약 {min_in:,.2f} USDT (지금 {amount:g})"
+            warn = " ⚠️ 단위가 커서 20% 넘게 작게 들어감" if real < amount * lev * 0.8 else ""
+            return True, head + f"\n✅ 진입 가능: {qs}개 ≈ {real:,.2f} USDT (가격 {price:g}) | 최소 진입금 {min_in:,.2f}{warn}"
+
+        coin_var.trace('w', update_units)
+        coin_box.bind('<<ComboboxSelected>>', update_units)
+
         # 🔥 수수료 미리 계산 표시
         fee_label = tk.Label(dialog, text="", bg='#2d2d2d', fg='#ffaa00', font=('Arial', 10))
         fee_label.pack(pady=5)
@@ -7317,7 +7443,10 @@ class App:
         # 값 변경 시 자동 업데이트
         amount_var.trace('w', update_fee_estimate)
         lev_var.trace('w', update_fee_estimate)
+        amount_var.trace('w', update_units)
+        lev_var.trace('w', update_units)
         update_fee_estimate()  # 초기 표시
+        update_units()
         
         tk.Label(dialog, text="익절 (%) - 기본:", bg='#2d2d2d', fg='#ffffff', font=('Arial', 11)).pack(pady=5)
         tp_var = tk.DoubleVar(value=2.0)  # 🔥 2.0% (1시간봉 기준)
@@ -7343,8 +7472,25 @@ class App:
         sl_var = tk.DoubleVar(value=0)  # AUTO 고정
         
         def add():
-            symbol = coin_var.get()
+            symbol = coin_var.get().strip().upper()
+            if not symbol.endswith('/USDT'):
+                symbol = symbol.replace('USDT', '') + '/USDT'
             timeframe = tf_var.get()
+            if timeframe not in TIMEFRAMES:
+                CustomMessageBox.showwarning("시간봉", f"⚠️ {timeframe} 은 고를 수 없는 시간봉입니다.")
+                return
+            # 0️⃣ OKX 에 있는 코인인지 + 실제로 진입되는 금액·레버리지인지
+            if all_syms and symbol not in all_syms:
+                CustomMessageBox.showwarning("코인 없음", f"⚠️ {symbol} 는 OKX USDT 무기한 목록에 없습니다.\n목록에서 골라주세요.")
+                return
+            try:
+                ok, msg = check_entry(symbol, float(amount_var.get()), int(lev_var.get()),
+                                      price_cache.get(symbol) or self.api.get_trade_price(symbol))
+            except Exception as e:
+                ok, msg = None, f"확인 실패: {e}"
+            if ok is False:
+                CustomMessageBox.showwarning("진입 불가", f"{symbol}\n\n{msg}\n\n진입금이나 레버리지를 바꿔주세요.")
+                return
             
             # 1️⃣ 같은 코인+시간봉 중복 체크
             for existing in self.coins:
