@@ -292,6 +292,10 @@ GOLD_MONEY = [
     ("99, 800원에 추천했고", "99,800원에 추천했고"),
     ("2만 2천 원", "22,000원"),
     ("12000원", "12,000원"),
+    ("10, 405원에", "10,405원에"),
+    ("10,405원에", "10,405원에"),
+    ("1, 234, 567원", "1,234,567원"),
+    ("+10, 405원", "+10,405원"),
     ("5천 원", "5,000원"),
     ("4만 원", "4만원"),
     ("10000원", "1만원"),
@@ -306,8 +310,9 @@ GOLD_MONEY = [
 def run_money():
     ok = 0
     for src, want in GOLD_MONEY:
-        got = " ".join(w["word"] for w in S.format_money_tokens(S.merge_number_tokens(
-            [{"word": w, "start": 0.0, "end": 0.0} for w in src.split()])))
+        # 최종 자막 글자까지 확인 (strip_periods 가 '10,405'를 '10, 405'로 띄우던 문제)
+        got = S.strip_periods(" ".join(w["word"] for w in S.format_money_tokens(
+            S.merge_number_tokens([{"word": w, "start": 0.0, "end": 0.0} for w in src.split()]))))
         if got == want:
             ok += 1
         else:

@@ -958,7 +958,8 @@ def merge_number_tokens(words: list[dict]) -> list[dict]:
             out[-1] = {**out[-1], "word": out[-1]["word"] + rest,
                        ek: w.get(ek, out[-1].get(ek))}
             continue
-        if out and re.fullmatch(r"\d{1,3},", out[-1]["word"]) and re.match(r"^\d", w["word"]):
+        if out and re.fullmatch(r"[+\-]?\d{1,3}(?:,\d{3})*,", out[-1]["word"]) \
+                and re.match(r"^\d", w["word"]):
             ek = "tl_end" if "tl_end" in w else "end"
             out[-1] = {**out[-1], "word": out[-1]["word"] + w["word"],
                        ek: w.get(ek, out[-1].get(ek))}
@@ -1458,7 +1459,8 @@ def strip_periods(text: str) -> str:
     if text == NO_SPEECH_PLACEHOLDER:
         return text
     out = _PERIOD_RE.sub("", text)
-    out = re.sub(r",(?=\S)", ", ", out)          # "두고,새" → "두고, 새"
+    out = re.sub(r"(?<!\d),(?=\S)|,(?=[^\d\s])", ", ", out)   # "두고,새" → "두고, 새"
+    # 숫자 사이 쉼표는 천 단위 표기라 띄우지 않는다 ("10,405원" → "10, 405원" 방지)
     out = re.sub(r"\s{2,}", " ", out).strip()
     # 자막 끝에 남는 쉼표는 지운다 ("돈 넣은 건," → "돈 넣은 건")
     return out.rstrip(",").strip()

@@ -484,6 +484,20 @@
              color:var(--text); font-family:var(--mono); font-size:12px; padding:10px 14px;
              outline:none; resize:vertical;"></textarea>
 
+    <!-- 날짜·효과는 지금 안 써서 기본은 꺼 둔다. '켜기'를 눌러야 보이고 적용된다 -->
+    <div style="display:flex; gap:16px; align-items:center; margin-top:14px; font-size:12px;">
+      <span style="color:var(--muted);">날짜 · 효과</span>
+      <label style="display:flex; align-items:center; gap:6px; cursor:pointer;">
+        <input type="radio" name="extras" value="off" checked onchange="updateExtrasUI()"
+               style="accent-color:var(--accent);" /> 끄기
+      </label>
+      <label style="display:flex; align-items:center; gap:6px; cursor:pointer;">
+        <input type="radio" name="extras" value="on" onchange="updateExtrasUI()"
+               style="accent-color:var(--accent);" /> 켜기
+      </label>
+    </div>
+
+    <div id="extras-box" style="display:none;">
     <div style="display:flex; gap:20px; align-items:center; margin-top:14px; flex-wrap:wrap;">
       <label style="font-size:12px; color:var(--muted);">
         하단 날짜 (노란색)
@@ -509,6 +523,7 @@
           style="width:56px; background:#000; border:1px solid var(--border); border-radius:var(--radius);
                  color:var(--text); font-family:var(--mono); font-size:12px; padding:4px 6px; outline:none;" /> 초</label>
       <span style="font-size:11px; color:var(--muted);">FF 안 · 스워시 · 패들링 · 충돌 · X 진동 · 펄스 줌 · 퀀텀 셰이크 · 락 3</span>
+    </div>
     </div>
   </div>
 
@@ -776,8 +791,8 @@
     const imageDur = num('image-dur', 2);
     if (chk('date-today', true)) syncToday();
     const title = txt('title-text');
-    const dateTxt = txt('date-text');
-    const effOn = chk('use-effects', true);
+    const dateTxt = extrasOn() ? txt('date-text') : '';
+    const effOn = extrasOn() && chk('use-effects', true);
     const effDur = effOn ? num('effect-dur', 0.4) : 0;
     const strokeSize = num('stroke-size', 15) / 100;
     const unifyPlace = chk('unify-place', true);
@@ -853,6 +868,16 @@
     } catch(e) {
       log('복사 오류: ' + e.message, 'err');
     }
+  }
+
+  // ── 날짜·효과 켜기/끄기 (기본 끄기) ─────────────────────────
+  function extrasOn() {
+    const r = document.querySelector('input[name="extras"]:checked');
+    return !!r && r.value === 'on';
+  }
+
+  function updateExtrasUI() {
+    document.getElementById('extras-box').style.display = extrasOn() ? 'block' : 'none';
   }
 
   // ── 날짜 (오늘 날짜 MM-DD) ────────────────────────────────
@@ -1003,9 +1028,9 @@
           bg_files: [...bgFiles],
           stroke_size: num('stroke-size', 15) / 100,
           unify_place: chk('unify-place', true),
-          effect_dur: chk('use-effects', true) ? num('effect-dur', 0.4) : 0,
+          effect_dur: extrasOn() && chk('use-effects', true) ? num('effect-dur', 0.4) : 0,
           title: txt('title-text'),
-          date: chk('date-today', true) ? todayMMDD() : txt('date-text')
+          date: !extrasOn() ? '' : chk('date-today', true) ? todayMMDD() : txt('date-text')
         })
       });
       const data = await res.json();
