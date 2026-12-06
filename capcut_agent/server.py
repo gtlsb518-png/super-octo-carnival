@@ -3033,6 +3033,34 @@ def locate_script_spans(clean_script: str, spans: list[tuple[int, int]],
     return out
 
 
+def expand_to_clips(times: list[tuple[int, int] | None],
+                    keep_ranges: list[tuple[float, float, int, int]]
+                    ) -> list[tuple[int, int] | None]:
+    """
+    자료 구간을 컷편집 클립 경계까지 넓힌다 (사용자 요청: "컷편집 하면 그 문장 해당되면 다 넣으면").
+    구간이 조금이라도 걸친 클립은 클립 전체를 덮는다 → 자료가 컷 경계에서 딱 맞게 시작·끝난다.
+    """
+    out: list[tuple[int, int] | None] = []
+    for tm in times:
+        if tm is None:
+            out.append(None)
+            continue
+        a, b = tm
+        hit = [(ts, te) for _ks, _ke, ts, te in keep_ranges if ts < b and te > a]
+        out.append((min(ts for ts, _ in hit), max(te for _, te in hit)) if hit else tm)
+    # 두 구간이 같은 클립에 있으면 넓힌 끝이 서로 겹친다 → 원래(자막 기준) 경계에서 나눈다
+    prev = None
+    for i, tm in enumerate(out):
+        if tm is None:
+            continue
+        if prev is not None and out[prev][1] > tm[0]:
+            cut = max(times[i][0], out[prev][0])
+            out[prev] = (out[prev][0], cut)
+            out[i] = (cut, tm[1])
+        prev = i
+    return out
+
+
 def choose_broll_slot(kind: str, dur_us: int, history: list[str]) -> str:
     """
     '자동'일 때 자리 고르기.
@@ -3457,6 +3485,7 @@ def build_draft(
         else:
             times = locate_script_spans(script_text, [tuple(s["span"]) for s in broll_sections],
                                         sub_chunks)
+            times = expand_to_clips(times, keep_ranges)
             b_mats, broll_tracks, b_logs = build_broll_overlays(
                 broll_sections, times, canvas, final_duration, cutouts)
             extra_materials.extend(b_mats)

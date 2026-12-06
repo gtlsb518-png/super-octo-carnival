@@ -247,6 +247,8 @@ whole-audio(전체 인식 후 분배)도 금지 — 경계에서 클립 첫말�
 - 끌어다 놓은 파일은 `/api/upload-material` 로 `capcut_agent/materials/` 에 저장 (draft가 그 경로를 씀).
 - 자막·SRT는 원래 방식 그대로 자동 생성. 괄호는 `split_broll_script` 로 빼고 대본으로 쓴다.
 - 시간: `locate_script_spans` — 대본과 자막 글자를 difflib 로 맞춰, 그 구간 자막의 첫 시작 ~ 마지막 끝.
+  그다음 `expand_to_clips` 로 **걸친 컷편집 클립 전체**까지 넓힌다 (사용자 요청:
+  "컷편집 하면 그 문장 해당되면 다 넣으면"). 두 구간이 한 클립에 있으면 원래 자막 경계에서 나눈다.
 - 자리: `BROLL_SLOTS` / `CHART_MULTI_SLOTS` (**지금 수치는 임시** — 사용자가 수치를 주기로 함).
   '자동'이면 `choose_broll_slot`: 영상·차트는 3초 이상이면 크게, 이미지·기사는 번갈아,
   크게 다음엔 아래, 같은 자리 3번 연속 금지. 전체화면은 자료 비율로 꽉 차는 크기를 계산.
