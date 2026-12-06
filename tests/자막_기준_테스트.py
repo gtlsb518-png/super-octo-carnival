@@ -353,6 +353,34 @@ def run_broll():
     return ok == len(checks)
 
 
+def run_min_clip():
+    """'몇 초 미만 클립 버리기' — 무음 컷 클립과 반복 자르기 조각 모두 기준보다 짧으면 안 된다."""
+    lens = [1.0, 0.3, 0.7, 2.0, 0.5]
+    sil, t = [], 0.0
+    for L in lens:
+        t += L
+        sil.append({"start": t, "end": t + 0.5, "duration": 0.5})
+        t += 0.5
+    kr = S.compute_keep_ranges(sil, t - 0.5, 0, 0, 0.7)
+    seg = [{"words": [{"word": w, "start": a, "end": b} for w, a, b in
+                      [("이", 0.0, 0.1), ("주문서", 0.1, 0.35), ("받아", 0.35, 0.6),
+                       ("받아", 0.65, 0.9), ("보자", 0.9, 1.5)]]}]
+    split_on, _ = S.split_clips_at_repeats([(0.0, 1.6, 0, 1_600_000)], seg, 0.2)
+    split_min, _ = S.split_clips_at_repeats([(0.0, 1.6, 0, 1_600_000)], seg, 0.7)
+    checks = [
+        ([round(ke - ks, 2) for ks, ke, _, _ in kr] == [1.0, 0.7, 2.0], "0.7초 미만 컷 클립 삭제"),
+        (all(b[2] == a[3] for a, b in zip(kr, kr[1:])), "지운 뒤 타임라인 빈틈 없음"),
+        (len(split_on) == 2, "끄면 반복 자리에서 자름"),
+        (len(split_min) == 1, "켜면 기준보다 짧은 조각은 만들지 않음"),
+    ]
+    for c, name in checks:
+        if not c:
+            print(f"  X  {name}")
+    ok = sum(1 for c, _ in checks if c)
+    print(f"  짧은 클립 버리기: {ok}/{len(checks)} 통과")
+    return ok == len(checks)
+
+
 # ── 3) 잡음 구간 환각 (C3870 사례) ──
 GOLD_NOISE = [
     ("I", ""), ("I it", ""), ("I I, I I, I", ""), ("E E", ""),
@@ -405,8 +433,9 @@ if __name__ == "__main__":
     h = run_number_merge()
     m = run_money()
     r = run_broll()
+    mc = run_min_clip()
     n_lines = sum(len(w) for _s, w in GOLD_SCRIPT)
-    all_ok = a and b and c and d and e and f and g and h and m and r
+    all_ok = a and b and c and d and e and f and g and h and m and r and mc
     print(f"\n원고 기준 총 {n_lines}줄")
     print("전부 통과 ✓" if all_ok else "기준과 다름 ✗")
     sys.exit(0 if all_ok else 1)

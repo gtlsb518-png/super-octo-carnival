@@ -4104,7 +4104,10 @@ async def process_video(
                 n_tail = drop_restart_tails(raw_subs)
                 if n_tail:
                     yield f"data: {json.dumps({'step': 'asr', 'msg': f'다음 클립과 겹치는 말끝 {n_tail}곳 정리'})}\n\n"
-                keep_ranges, n_cut = split_clips_at_repeats(keep_ranges, raw_subs)
+                # '짧은 클립 버리기'를 켰으면 그보다 짧은 조각은 만들지 않는다
+                # (조각을 지우면 말이 사라지므로 아예 그 자리에서 자르지 않음)
+                keep_ranges, n_cut = split_clips_at_repeats(keep_ranges, raw_subs,
+                                                            max(0.20, min_clip))
                 if n_cut:
                     yield f"data: {json.dumps({'step': 'asr', 'msg': f'같은 말이 반복된 자리에서 클립 {n_cut}번 잘랐습니다 → 클립 {len(keep_ranges)}개'})}\n\n"
 

@@ -260,3 +260,9 @@ whole-audio(전체 인식 후 분배)도 금지 — 경계에서 클립 첫말�
 `split_clips_at_repeats` 결과는 SRT에만 반영되고, `build_draft` 는 무음 기준으로 클립을
 다시 계산해서 draft 영상·자막에는 반복 자르기가 빠져 있었다.
 이제 처리 중 확정한 클립을 `keep_override` 로 그대로 넘긴다.
+
+## 짧은 클립 버리기 + 반복 자르기 (2026-12 점검)
+
+`keep_override` 로 반복 자르기 클립이 draft에 들어가게 되면서, 반복 자르기가 만든
+'짧은 클립 기준'보다 짧은 조각이 draft에 남을 수 있었다. 이제 `split_clips_at_repeats` 에
+`max(0.20, min_clip)` 을 넘겨 기준보다 짧은 조각은 아예 만들지 않는다(조각을 지우면 말이 사라지므로).
