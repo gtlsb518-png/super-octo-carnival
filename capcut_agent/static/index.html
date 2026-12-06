@@ -420,11 +420,17 @@
         <button class="btn btn-ghost" style="padding:5px 12px; font-size:11px;"
                 onclick="document.getElementById('script-file').click()">📄 .txt 불러오기</button>
       </label>
-      <textarea id="script-text" rows="5"
+      <textarea id="script-text" rows="5" oninput="renderBroll()"
         placeholder="영상 대본을 여기에 붙여넣으세요. 실제 발화와 조금 달라도 됩니다 — 비슷한 부분만 대본 텍스트로 교체되고, 대본에 없는 애드립은 인식 결과가 그대로 유지됩니다."
         style="width:100%; background:#000; border:1px solid var(--border); border-radius:var(--radius);
                color:var(--text); font-family:var(--mono); font-size:12px; padding:10px 14px;
                outline:none; resize:vertical;"></textarea>
+      <div style="margin-top:6px; font-size:11px; color:var(--muted); line-height:1.6;">
+        💡 자료를 넣을 부분을 <strong style="color:var(--text);">[ ]</strong>로 감싸면 아래에 칸이 생깁니다.
+        자리를 먼저 고르고 파일을 끌어다 놓으세요 — 그 문장 자막이 나오는 동안 자료가 영상 위에 나옵니다.
+        (괄호는 자막에 나오지 않습니다)
+      </div>
+      <div id="broll-box"></div>
     </div>
   </div>
 
@@ -798,7 +804,7 @@
     const unifyPlace = chk('unify-place', true);
 
     xhr.send(JSON.stringify({
-      script, append_files: appendFiles, image_dur: imageDur,
+      script, broll: brollPayload(), append_files: appendFiles, image_dur: imageDur,
       title, date: dateTxt, effect_dur: effDur,
       bg_files: [...bgFiles], stroke_size: strokeSize, unify_place: unifyPlace
     }));
@@ -870,6 +876,141 @@
     }
   }
 
+  // ── 대본 [ ] 구간 자료 칸 ─────────────────────────────────
+  // 괄호마다 칸 하나. 자리를 먼저 고르고 파일을 끌어다 놓는다.
+  // '차트 여러 개'만 파일 여러 개, 나머지는 1개(새로 넣으면 바뀜).
+  const BROLL_PLACES = [
+    ['auto', '자동'],
+    ['chart_bottom', '차트 아래 작게'], ['chart_center', '차트 가운데 크게'], ['chart_multi', '차트 여러 개'],
+    ['video_bottom', '영상 아래'], ['video_full', '영상 전체화면'],
+    ['image_bottom', '이미지 아래'], ['image_center', '이미지 가운데'],
+    ['article_center', '기사 가운데'], ['article_bottom', '기사 아래'],
+  ];
+  const BROLL_MULTI_MAX = 3;
+  let brollSecs = [];        // [{text, place, files:[path], busy}]
+  let brollKey = null;
+
+  function parseBrackets(t) {
+    const out = []; const re = /\[([^\[\]]*)\]/g; let m;
+    while ((m = re.exec(t))) out.push(m[1]);
+    return out;
+  }
+
+  function renderBroll(force) {
+    const texts = parseBrackets(document.getElementById('script-text').value);
+    const key = JSON.stringify(texts);
+    if (!force && key === brollKey) return;
+    brollKey = key;
+    // 같은 글자의 괄호는 넣어둔 자료를 그대로 이어받고, 글자만 고친 괄호는 같은 순번 것을 이어받는다
+    const old = brollSecs.slice();
+    const used = new Set();
+    brollSecs = texts.map((t, i) => {
+      let j = old.findIndex((o, k) => !used.has(k) && o.text === t);
+      if (j < 0 && old[i] && !used.has(i) && !texts.includes(old[i].text)) j = i;
+      if (j >= 0) { used.add(j); return {...old[j], text: t}; }
+      return {text: t, place: 'auto', files: [], busy: 0};
+    });
+    drawBroll();
+  }
+
+  function escHtml(s) {
+    return s.replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+  }
+
+  function drawBroll() {
+    const box = document.getElementById('broll-box');
+    box.innerHTML = brollSecs.map((s, i) => {
+      const opts = BROLL_PLACES.map(([v, l]) =>
+        `<option value="${v}" ${s.place === v ? 'selected' : ''}>${l}</option>`).join('');
+      const multi = s.place === 'chart_multi';
+      const files = s.files.map((p, k) => {
+        const nm = p.split(/[\\/]/).pop();
+        return `<div style="display:flex; align-items:center; gap:8px; margin-top:6px;">
+          <img src="/api/thumb?path=${encodeURIComponent(p)}" onerror="this.style.display='none'"
+               style="width:44px; height:44px; object-fit:cover; border-radius:4px; background:#000;" />
+          <span style="flex:1; color:var(--text); overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${escHtml(nm)}</span>
+          <button class="btn btn-ghost" style="padding:2px 8px; font-size:11px;" onclick="brollRemove(${i},${k})">✕</button>
+        </div>`;
+      }).join('');
+      const hint = s.busy ? `올리는 중... (${s.busy}개)`
+        : multi ? `여기로 파일을 끌어다 놓기 · 클릭해서 고르기 (최대 ${BROLL_MULTI_MAX}개)`
+                : '여기로 파일을 끌어다 놓기 · 클릭해서 고르기 (1개 — 새로 넣으면 바뀜)';
+      return `<div class="broll-sec" style="margin-top:10px; border:1px solid var(--border); border-radius:var(--radius); padding:10px 12px;">
+        <div style="display:flex; gap:10px; align-items:center; flex-wrap:wrap; font-size:12px;">
+          <strong style="color:var(--accent);">${i + 1}번</strong>
+          <span style="flex:1; min-width:160px; color:var(--text); overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">[${escHtml(s.text)}]</span>
+          <label style="color:var(--muted);">자리
+            <select onchange="brollPlace(${i}, this.value)"
+              style="background:#000; color:var(--text); border:1px solid var(--border); border-radius:var(--radius);
+                     font-family:var(--mono); font-size:12px; padding:4px 6px; margin-left:4px;">${opts}</select>
+          </label>
+        </div>
+        <div class="broll-drop" data-i="${i}" onclick="brollPick(${i})"
+             ondragover="event.preventDefault(); this.style.borderColor='var(--accent)';"
+             ondragleave="this.style.borderColor='var(--border)';"
+             ondrop="brollDrop(event, ${i})"
+             style="margin-top:8px; border:1.5px dashed var(--border); border-radius:var(--radius); padding:12px;
+                    text-align:center; font-size:11px; color:var(--muted); cursor:pointer;">${hint}</div>
+        ${files}
+      </div>`;
+    }).join('');
+  }
+
+  function brollAdd(i, paths) {
+    const s = brollSecs[i]; if (!s || !paths.length) return;
+    if (s.place === 'chart_multi') {
+      s.files = s.files.concat(paths).slice(0, BROLL_MULTI_MAX);
+      if (s.files.length >= BROLL_MULTI_MAX && paths.length) log(`${i + 1}번: 차트 여러 개는 ${BROLL_MULTI_MAX}개까지 넣을 수 있습니다`, 'info');
+    } else {
+      s.files = [paths[paths.length - 1]];
+    }
+    drawBroll();
+  }
+
+  function brollPlace(i, v) {
+    const s = brollSecs[i]; s.place = v;
+    if (v !== 'chart_multi' && s.files.length > 1) {
+      s.files = s.files.slice(0, 1);
+      log(`${i + 1}번: '여러 개'가 아니라서 첫 파일 1개만 남겼습니다`, 'warn');
+    }
+    drawBroll();
+  }
+
+  function brollRemove(i, k) { brollSecs[i].files.splice(k, 1); drawBroll(); }
+
+  async function brollDrop(ev, i) {
+    ev.preventDefault();
+    const files = [...(ev.dataTransfer?.files || [])];
+    if (!files.length) return;
+    const s = brollSecs[i];
+    const take = s.place === 'chart_multi' ? files : files.slice(-1);
+    s.busy += take.length; drawBroll();
+    const paths = [];
+    for (const f of take) {
+      try {
+        const res = await fetch(`/api/upload-material?name=${encodeURIComponent(f.name)}`,
+                                {method: 'POST', body: f});
+        const data = await res.json();
+        if (data.path) paths.push(data.path); else log(`올리기 실패: ${f.name}`, 'err');
+      } catch (e) { log(`올리기 실패: ${f.name} (${e.message})`, 'err'); }
+      s.busy--;
+    }
+    brollAdd(i, paths);
+  }
+
+  async function brollPick(i) {
+    if (brollSecs[i]?.busy) return;
+    try {
+      const res = await fetch('/api/browse-multi');
+      const data = await res.json();
+      brollAdd(i, data.files || []);
+    } catch (e) { log('파일 선택 실패: ' + e.message, 'err'); }
+  }
+
+  function brollPayload() {
+    return brollSecs.map(s => ({place: s.place, files: s.files}));
+  }
+
   // ── 날짜·효과 켜기/끄기 (기본 끄기) ─────────────────────────
   function extrasOn() {
     const r = document.querySelector('input[name="extras"]:checked');
@@ -905,6 +1046,7 @@
     const reader = new FileReader();
     reader.onload = () => {
       document.getElementById('script-text').value = reader.result;
+      renderBroll();
       log(`대본 불러오기 완료: ${f.name} (${reader.result.length}자)`, 'ok');
     };
     reader.readAsText(f, 'utf-8');

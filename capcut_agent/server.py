@@ -2922,6 +2922,237 @@ def _media_segment_dict(seg_id: str, material_id: str, src_start_us: int, dur_us
     }
 
 
+# ── 대본 [ ] 구간에 자료 겹쳐 넣기 ─────────────────────────────
+# 사용자가 대본에서 [ ]로 감싼 부분의 자막이 나오는 동안 자료(영상·차트·이미지·기사)를
+# 컷편집 영상 '위에' 겹쳐 넣는다. 자리(위치·크기)는 종류마다 정해 둔 것 중에서 고른다.
+#
+# ※ 아래 수치는 임시값이다. 사용자가 만들어 둔 자리 수치를 받으면 바꾼다.
+#    scale = 캡컷 '크기'(1.0 = 100%), x_px / y_px = 캡컷 위치(px, 위쪽이 +)
+BROLL_SLOTS: dict[str, dict] = {
+    "video_bottom":   {"label": "영상 아래",        "scale": 0.87,     "x_px": 0.0, "y_px": -1022.0},
+    "video_full":     {"label": "영상 전체화면",    "full": True},
+    "chart_bottom":   {"label": "차트 아래 작게",   "scale": 0.790416, "x_px": 0.0, "y_px": -892.0},
+    "chart_center":   {"label": "차트 가운데 크게", "scale": 1.0,      "x_px": 0.0, "y_px": 0.0},
+    "chart_multi":    {"label": "차트 여러 개",     "multi": True},
+    "image_bottom":   {"label": "이미지 아래",      "scale": 0.790416, "x_px": 0.0, "y_px": -892.0},
+    "image_center":   {"label": "이미지 가운데",    "scale": 1.0,      "x_px": 0.0, "y_px": 0.0},
+    "article_center": {"label": "기사 가운데",      "scale": 1.0,      "x_px": 0.0, "y_px": 0.0},
+    "article_bottom": {"label": "기사 아래",        "scale": 0.790416, "x_px": 0.0, "y_px": -892.0},
+}
+# 차트 여러 개: 개수별 칸 위치 (임시값 — 위아래로 쌓음)
+CHART_MULTI_SLOTS: dict[int, list[dict]] = {
+    2: [{"scale": 0.6, "x_px": 0.0, "y_px": 350.0},
+        {"scale": 0.6, "x_px": 0.0, "y_px": -450.0}],
+    3: [{"scale": 0.45, "x_px": 0.0, "y_px": 500.0},
+        {"scale": 0.45, "x_px": 0.0, "y_px": -50.0},
+        {"scale": 0.45, "x_px": 0.0, "y_px": -600.0}],
+}
+CHART_MULTI_MAX = max(CHART_MULTI_SLOTS)
+# 종류별로 쓸 수 있는 자리 (자동일 때 이 안에서 고른다, 앞쪽이 기본)
+BROLL_KIND_SLOTS = {
+    "video":   ["video_bottom", "video_full"],
+    "chart":   ["chart_bottom", "chart_center"],
+    "image":   ["image_bottom", "image_center"],
+    "article": ["article_center", "article_bottom"],
+}
+BROLL_LONG_US = 3_000_000      # 이보다 긴 구간이면 크게(전체화면·가운데) 보여준다
+_BRACKET_RE = re.compile(r"\[([^\[\]]*)\]")
+
+
+def split_broll_script(raw: str) -> tuple[str, list[tuple[int, int]]]:
+    """대본에서 [ ]를 빼고, 감싼 부분이 (괄호를 뺀) 대본의 몇 번째 글자부터 몇 번째까지인지 돌려준다."""
+    out, spans, pos = [], [], 0
+    for m in _BRACKET_RE.finditer(raw):
+        out.append(raw[pos:m.start()])
+        a = sum(len(x) for x in out)
+        out.append(m.group(1))
+        spans.append((a, a + len(m.group(1))))
+        pos = m.end()
+    out.append(raw[pos:])
+    return "".join(out), spans
+
+
+def broll_kind(path: Path) -> str:
+    """파일 종류: 영상 확장자면 video, 이름에 차트/기사가 들어가면 chart/article, 나머지는 image."""
+    name = path.name.lower()
+    if path.suffix.lower() not in IMAGE_EXTS:
+        return "video"
+    if "차트" in name or "chart" in name:
+        return "chart"
+    if "기사" in name or "news" in name or "article" in name:
+        return "article"
+    return "image"
+
+
+def _norm_chars(s: str) -> str:
+    return re.sub(r"[^0-9A-Za-z가-힣]", "", s).lower()
+
+
+def locate_script_spans(clean_script: str, spans: list[tuple[int, int]],
+                        chunks: list[dict]) -> list[tuple[int, int] | None]:
+    """
+    대본 구간 → 그 구간을 말하는 자막의 (시작 us, 끝 us).
+    대본과 자막 글자를 통째로 맞춰 보고(difflib), 구간 글자가 맞은 자막들 중
+    가장 많이 몰려 있는 덩어리를 고른다 (엔지 테이크나 우연히 맞은 글자에 끌려가지 않게).
+    """
+    import difflib
+    s_chars, s_pos = [], []
+    for i, ch in enumerate(clean_script):
+        n = _norm_chars(ch)
+        if n:
+            s_chars.append(n)
+            s_pos.append(i)
+    c_chars, c_of = [], []
+    for ci, c in enumerate(chunks):
+        for ch in _norm_chars(c.get("text", "")):
+            c_chars.append(ch)
+            c_of.append(ci)
+    if not s_chars or not c_chars:
+        return [None] * len(spans)
+    sm = difflib.SequenceMatcher(None, "".join(s_chars), "".join(c_chars), autojunk=False)
+    match = [-1] * len(s_chars)
+    for a, b, size in sm.get_matching_blocks():
+        for k in range(size):
+            match[a + k] = b + k
+    out: list[tuple[int, int] | None] = []
+    for sa, sb in spans:
+        hits = [c_of[match[j]] for j, p in enumerate(s_pos) if sa <= p < sb and match[j] >= 0]
+        if not hits:
+            out.append(None)
+            continue
+        hits.sort()
+        groups, cur = [], [hits[0]]
+        for h in hits[1:]:
+            if h - cur[-1] > 3:          # 자막 3개 넘게 떨어지면 다른 덩어리
+                groups.append(cur)
+                cur = []
+            cur.append(h)
+        groups.append(cur)
+        best = max(groups, key=len)
+        out.append((chunks[best[0]]["start_us"], chunks[best[-1]]["end_us"]))
+    return out
+
+
+def choose_broll_slot(kind: str, dur_us: int, history: list[str]) -> str:
+    """
+    '자동'일 때 자리 고르기.
+    - 영상·차트는 길면(3초 이상) 크게(전체화면·가운데), 짧으면 아래
+    - 이미지·기사는 번갈아
+    - 같은 자리가 3번 연속 나오지 않게, 크게 보여준 다음엔 아래로 쉬어 간다
+    """
+    opts = BROLL_KIND_SLOTS.get(kind, BROLL_KIND_SLOTS["image"])
+    small, big = (opts[0], opts[1]) if kind != "article" else (opts[1], opts[0])
+    if kind in ("video", "chart"):
+        pick = big if dur_us >= BROLL_LONG_US else small
+    else:
+        prev = next((h for h in reversed(history) if h in opts), None)
+        pick = (small if prev == big else big) if prev else opts[0]
+    big_slots = {"video_full", "chart_center", "image_center", "article_center"}
+    if history and history[-1] in big_slots and pick in big_slots:
+        pick = small
+    if len(history) >= 2 and history[-1] == history[-2] == pick:
+        pick = big if pick == small else small
+    return pick
+
+
+def _slot_place(slot: dict, w: int, h: int, canvas: dict) -> dict:
+    """자리 → 세그먼트 크기·위치. 전체화면은 자료 비율에 맞춰 화면을 꽉 채우는 크기를 계산한다."""
+    if slot.get("full"):
+        cw, ch = canvas.get("width", 1080), canvas.get("height", 1920)
+        r = min(cw / max(w, 1), ch / max(h, 1))          # 캡컷 기본 = 화면 안에 맞춤
+        fw, fh = w * r, h * r
+        return {"scale": round(max(cw / fw, ch / fh), 6), "x": 0.0, "y": 0.0}
+    nx, ny = _px_to_norm(slot.get("x_px", 0.0), slot.get("y_px", 0.0), canvas)
+    return {"scale": slot.get("scale", 1.0), "x": nx, "y": ny}
+
+
+def build_broll_overlays(sections: list[dict], times: list[tuple[int, int] | None],
+                         canvas: dict, final_duration: int,
+                         cutouts: dict[str, str] | None = None
+                         ) -> tuple[list[dict], list[list[dict]], list[str]]:
+    """
+    sections: [{"place": "auto"|슬롯이름, "files": [경로…]}]  (대본 [ ] 순서)
+    times:    locate_script_spans 결과 (구간마다 시작·끝 us 또는 None)
+    반환: (material 목록, 겹침 트랙별 세그먼트 목록, 로그 줄)
+    """
+    cutouts = cutouts or {}
+    materials: list[dict] = []
+    tracks: list[list[dict]] = []
+    logs: list[str] = []
+    history: list[str] = []
+    track_end: list[int] = []
+
+    def put(k: int, seg: dict):
+        while len(tracks) <= k:
+            tracks.append([])
+            track_end.append(0)
+        seg["render_index"] = k + 1
+        seg["track_render_index"] = k + 1
+        tracks[k].append(seg)
+        track_end[k] = seg["target_timerange"]["start"] + seg["target_timerange"]["duration"]
+
+    for si, (sec, tm) in enumerate(zip(sections, times), 1):
+        files = [Path(f) for f in (sec.get("files") or []) if f and Path(f).exists()]
+        if not files:
+            continue
+        if tm is None:
+            logs.append(f"⚠ {si}번 구간: 자막에서 대본 위치를 못 찾아 자료를 넣지 않았습니다")
+            continue
+        t0, t1 = tm
+        t0 = max(t0, max(track_end) if track_end else 0)        # 앞 자료와 겹치지 않게
+        t1 = min(t1, final_duration)
+        if t1 - t0 < 100_000:
+            logs.append(f"⚠ {si}번 구간: 자막 길이가 너무 짧아 건너뜁니다")
+            continue
+        place = sec.get("place") or "auto"
+        multi = place == "chart_multi"
+        if multi and len(files) > CHART_MULTI_MAX:
+            logs.append(f"⚠ {si}번 구간: 차트 여러 개는 {CHART_MULTI_MAX}개까지 — 나머지는 뺐습니다")
+            files = files[:CHART_MULTI_MAX]
+        # 여러 개가 아니면 구간을 파일 수로 나눠 차례로 보여준다
+        if multi and len(files) >= 2:
+            parts = [(t0, t1, f, k) for k, f in enumerate(files)]
+        else:
+            step = (t1 - t0) // len(files)
+            parts = [(t0 + step * k, t1 if k == len(files) - 1 else t0 + step * (k + 1), f, 0)
+                     for k, f in enumerate(files)]
+        names = []
+        for a, b, f, k in parts:
+            src_file = Path(cutouts[str(f)]) if str(f) in cutouts else f
+            w, h, dsec, is_img = get_media_info(src_file)
+            dur = b - a
+            if not is_img:
+                if not dsec:
+                    continue
+                dur = min(dur, sec_to_us(dsec))            # 영상이 구간보다 짧으면 영상 길이까지만
+            if dur < 100_000:
+                continue
+            kind = broll_kind(f)
+            if multi and len(files) >= 2:
+                slot_name = "chart_multi"
+                slot = CHART_MULTI_SLOTS.get(len(files), CHART_MULTI_SLOTS[CHART_MULTI_MAX])[k]
+            else:
+                slot_name = place if place in BROLL_SLOTS and place != "chart_multi" \
+                    else choose_broll_slot(kind, dur, history)
+                slot = BROLL_SLOTS[slot_name]
+            mat_id = str(uuid.uuid4()).upper()
+            src_dur_us = IMAGE_SOURCE_DUR_US if is_img else sec_to_us(dsec)
+            materials.append(_media_material_dict(mat_id, src_file, w, h, src_dur_us, is_img))
+            seg = _media_segment_dict(str(uuid.uuid4()).upper(), mat_id, 0, dur, a, is_img,
+                                      place=_slot_place(slot, w, h, canvas))
+            seg["volume"] = 0.0        # 말소리 위에 겹치는 자료라 자료 영상 소리는 끈다
+            put(k, seg)
+            if not multi:
+                history.append(slot_name)
+            names.append(f.name)
+        if names:
+            if multi:
+                history.append(slot_name)
+            logs.append(f"{si}번 구간 {t0 / 1e6:.1f}~{t1 / 1e6:.1f}초 · "
+                        f"{BROLL_SLOTS[slot_name]['label']} · {', '.join(names)}")
+    return materials, tracks, logs
+
+
 def _finalize_draft(output_dir: Path, draft_name: str, ratio: str, canvas: dict,
                     videos_materials: list, text_materials: list, tracks: list,
                     final_duration: int, source_paths: list[Path],
@@ -3087,8 +3318,14 @@ def build_draft(
     min_clip_sec: float = 0.0,
     drop_clips: set[int] | None = None,
     cutouts: dict[str, str] | None = None,
+    keep_override: list[tuple[float, float, int, int]] | None = None,
+    broll_sections: list[dict] | None = None,
+    broll_log: list[str] | None = None,
 ) -> Path:
     """
+    keep_override: 처리 중에 확정한 컷 클립(같은 말 반복 자르기까지 반영). 있으면 그대로 쓴다.
+    broll_sections: 대본 [ ] 구간마다 {"span": (a, b), "place": ..., "files": [...]}
+                   그 구간 자막이 나오는 동안 자료를 영상 위에 겹쳐 넣는다.
     subtitles:     Whisper 원본 인식 결과 (원본 영상 타임스탬프 + 단어별 시각 기준).
                    발화가 있는 모든 영상 클립 위에 자막 클립을 텍스트 트랙으로 삽입한다.
     ratio:         "9:16" (숏츠 1080x1920, 기본) 또는 "16:9" (가로 1920x1080)
@@ -3120,8 +3357,8 @@ def build_draft(
     ts          = now_us()
 
     # ── keep 구간 (자막 리매핑과 동일한 함수 공유 → 타이밍 완전 일치) ──
-    keep_ranges = compute_keep_ranges(silences, total_duration_sec,
-                                      head_trim, tail_trim, min_clip_sec, drop_clips)
+    keep_ranges = keep_override or compute_keep_ranges(silences, total_duration_sec,
+                                                       head_trim, tail_trim, min_clip_sec, drop_clips)
 
     # ── 비디오 세그먼트 ──────────────────────────────────
     segments = []
@@ -3200,19 +3437,43 @@ def build_draft(
 
     final_duration = timeline_cursor_us
 
-    # ── 랜덤 등장 효과 ───────────────────────────────────
-    # 메인(컷편집) 영상에는 넣지 않고, 뒤에 추가한 자료화면(영상·이미지)에만 적용.
-    # 자료화면 하나하나에 전부 효과를 넣되, 서로 다른 효과가 나오도록 무작위로 고른다.
-    anim_materials = assign_random_effects(appended_segments, effect_dur_sec, draft_name)
-
     # ── 자막 텍스트 트랙 ─────────────────────────────────
     # 단어별 발화 시각 기준으로 각 영상 클립에 자막을 배분 →
     # 발화가 있는 모든 클립 위에 자막 클립이 올라간다.
     # max_sub_chars(±3) 초과 텍스트는 같은 클립 위에서 여러 자막 클립으로 균형 분할.
     text_materials = []
     text_segments = []
+    sub_chunks = []
     if subtitles:
         sub_chunks = subtitle_chunks_for_timeline(subtitles, keep_ranges, max_sub_chars, script_text)
+
+    # ── 대본 [ ] 구간 자료: 그 구간 자막이 나오는 동안 영상 위에 겹쳐 넣기 ──
+    broll_tracks: list[list[dict]] = []
+    broll_files: list[Path] = []
+    if broll_sections:
+        if not sub_chunks:
+            if broll_log is not None:
+                broll_log.append("⚠ 자막이 없어서 [ ] 구간 자료를 넣지 못했습니다 (자막 켜고 다시 실행)")
+        else:
+            times = locate_script_spans(script_text, [tuple(s["span"]) for s in broll_sections],
+                                        sub_chunks)
+            b_mats, broll_tracks, b_logs = build_broll_overlays(
+                broll_sections, times, canvas, final_duration, cutouts)
+            extra_materials.extend(b_mats)
+            for sec in broll_sections:
+                broll_files.extend(Path(f) for f in (sec.get("files") or []) if f)
+            if broll_log is not None:
+                broll_log.extend(b_logs)
+
+    # ── 랜덤 등장 효과 ───────────────────────────────────
+    # 메인(컷편집) 영상에는 넣지 않고, 자료화면(뒤에 이어붙인 것 + [ ] 구간 자료)에만 적용.
+    # 자료화면 하나하나에 전부 효과를 넣되, 서로 다른 효과가 나오도록 무작위로 고른다.
+    anim_materials = assign_random_effects(
+        appended_segments + sorted((sg for tr in broll_tracks for sg in tr),
+                                   key=lambda sg: sg["target_timerange"]["start"]),
+        effect_dur_sec, draft_name)
+
+    if subtitles:
         for idx, chunk in enumerate(sub_chunks):
             text_mat_id = str(uuid.uuid4()).upper()
             text_seg_id = str(uuid.uuid4()).upper()
@@ -3247,6 +3508,11 @@ def build_draft(
         {"attribute": 0, "flag": 0, "id": track_id,
          "is_default_name": True, "name": "", "segments": segments, "type": "video"}
     ]
+    for b_segs in broll_tracks:            # 자료 겹침 트랙 (메인 영상 위)
+        if b_segs:
+            tracks.append({"attribute": 0, "flag": 0, "id": str(uuid.uuid4()).upper(),
+                           "is_default_name": True, "name": "", "segments": b_segs,
+                           "type": "video"})
     if text_segments:
         tracks.append({
             "attribute": 0, "flag": 0, "id": str(uuid.uuid4()).upper(),
@@ -3413,7 +3679,8 @@ def build_draft(
         "draft_is_from_deeplink": "false", "draft_is_invisible": False,
         "draft_is_pippit_draft": False, "draft_is_web_article_video": False,
         "draft_materials": [
-            {"type": 0, "value": [video_str] + [str(f).replace("\\", "/") for f in (append_files or [])]},
+            {"type": 0, "value": [video_str] + [str(f).replace("\\", "/")
+                                                for f in (append_files or []) + broll_files]},
             {"type": 1, "value": []}, {"type": 2, "value": []},
             {"type": 3, "value": []}, {"type": 6, "value": []},
             {"type": 7, "value": []}, {"type": 8, "value": []}
@@ -3601,11 +3868,13 @@ async def process_video(
     bg_files: set[str] = set()
     stroke_size = 0.15
     unify_place = True
+    broll_in: list = []
     try:
         raw = await request.body()
         if raw:
             body = json.loads(raw.decode("utf-8"))
             script_text = (body.get("script") or "").strip()
+            broll_in = body.get("broll") or []
             append_files = [Path(p) for p in (body.get("append_files") or []) if p]
             image_dur = float(body.get("image_dur") or DEFAULT_IMAGE_DUR_SEC)
             title_text = (body.get("title") or "").strip()
@@ -3616,6 +3885,15 @@ async def process_video(
             unify_place = body.get("unify_place", True)
     except Exception:
         script_text = ""
+
+    # 대본의 [ ]는 자료 넣을 구간 표시 → 괄호는 빼고 대본으로 쓴다 (자막에 괄호가 나오지 않게)
+    script_text, broll_spans = split_broll_script(script_text)
+    broll_sections = [
+        {"span": sp, "place": (broll_in[i] or {}).get("place", "auto"),
+         "files": [f for f in ((broll_in[i] or {}).get("files") or []) if f]}
+        for i, sp in enumerate(broll_spans) if i < len(broll_in)
+    ]
+    broll_sections = [b for b in broll_sections if b["files"]]
 
     # 자막 글자 수: 0 이하면 '자동' → 화면 비율(숏츠/롱폼)에 맞는 권장값
     auto_chars = not (max_sub_chars and max_sub_chars > 0)
@@ -3850,14 +4128,22 @@ async def process_video(
             if bg_vids:
                 yield f"data: {json.dumps({'step': 'draft', 'msg': f'⚠ 영상 {len(bg_vids)}개는 배경제거를 캡컷에서 직접 켜주세요 (영상은 미리 처리하지 않습니다)'})}\n\n"
 
+            if broll_sections:
+                n_f = sum(len(b["files"]) for b in broll_sections)
+                yield f"data: {json.dumps({'step': 'draft', 'msg': f'대본 [ ] 구간 {len(broll_sections)}곳에 자료 {n_f}개 넣는 중...'})}\n\n"
             yield f"data: {json.dumps({'step': 'draft', 'msg': f'CapCut draft 생성 중... ({ratio})'})}\n\n"
             name = video.stem
+            b_log: list[str] = []
+            # keep_override: 같은 말 반복 자르기까지 반영된 클립을 그대로 draft에 쓴다
+            # (예전엔 draft에서 무음 기준으로 다시 계산해서, 반복 자른 게 영상에 안 들어갔다)
             draft_dir = build_draft(video, silences, duration, OUTPUT_DIR, name, raw_subs, ratio,
                                     sub_chars, script_text, valid_appends, image_dur,
                                     title_text, date_text, effect_dur, bg_files,
                                     True, stroke_size, 0.6, bool(unify_place),
                                     head_trim / 1000.0, tail_trim / 1000.0, min_clip, drop_set,
-                                    cutouts)
+                                    cutouts, keep_ranges, broll_sections, b_log)
+            for ln in b_log:
+                yield f"data: {json.dumps({'step': 'draft', 'msg': ln})}\n\n"
 
             yield f"data: {json.dumps({'step': 'done', 'msg': 'draft 생성 완료!', 'draft_dir': str(draft_dir), 'silence_count': len(silences), 'clip_count': len(keep_ranges), 'subtitle_count': subtitle_count, 'append_count': len(valid_appends)})}\n\n"
 
@@ -3957,6 +4243,35 @@ async def browse_files():
         return JSONResponse({"files": [str(p) for p in ordered]})
     except Exception as e:
         return JSONResponse({"files": [], "error": str(e)})
+
+
+MATERIAL_DIR = BASE_DIR / "materials"     # 끌어다 놓은 자료 보관 (draft가 이 경로를 쓴다)
+
+
+@app.post("/api/upload-material")
+async def upload_material(request: Request, name: str):
+    """
+    대본 [ ] 구간 칸에 끌어다 놓은 파일 저장.
+    브라우저는 파일 '경로'를 알려주지 않아서 내용을 받아 materials 폴더에 저장하고,
+    그 경로를 돌려준다 (캡컷 draft는 이 경로의 파일을 쓴다 → 폴더를 지우면 안 됨).
+    같은 이름·같은 크기 파일이 이미 있으면 그대로 쓴다.
+    """
+    safe = Path(name).name.strip() or "material"
+    MATERIAL_DIR.mkdir(parents=True, exist_ok=True)
+    size = int(request.headers.get("content-length") or 0)
+    dest = MATERIAL_DIR / safe
+    if dest.exists() and size and dest.stat().st_size == size:
+        return JSONResponse({"path": str(dest)})
+    n = 1
+    while dest.exists():
+        dest = MATERIAL_DIR / f"{Path(safe).stem}_{n}{Path(safe).suffix}"
+        n += 1
+    tmp = dest.with_name(dest.name + ".part")
+    with open(tmp, "wb") as fh:
+        async for chunk in request.stream():
+            fh.write(chunk)
+    tmp.replace(dest)
+    return JSONResponse({"path": str(dest)})
 
 
 @app.post("/api/build-sequence")

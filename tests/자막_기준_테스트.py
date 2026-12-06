@@ -321,6 +321,32 @@ def run_money():
     return ok == len(GOLD_MONEY)
 
 
+def run_broll():
+    """대본 [ ] 구간 → 괄호 뺀 대본 + 그 구간 자막 시간."""
+    raw = "오늘은 삼성 얘기. [삼성 3분기 이익이 9조를 넘었어.] 그래서 [하이닉스도 좋아.]"
+    clean, spans = S.split_broll_script(raw)
+    chunks = [{"start_us": i * 1_000_000, "end_us": (i + 1) * 1_000_000, "text": t}
+              for i, t in enumerate(["오늘은 삼성 얘기", "삼성 3분기", "이익이 9조를 넘었어",
+                                     "그래서", "하이닉스도 좋아"])]
+    got = S.locate_script_spans(clean, spans, chunks)
+    checks = [
+        ("[" not in clean and "]" not in clean, "괄호 제거"),
+        ([clean[a:b] for a, b in spans] == ["삼성 3분기 이익이 9조를 넘었어.", "하이닉스도 좋아."], "구간 글자"),
+        (got == [(1_000_000, 3_000_000), (4_000_000, 5_000_000)], f"구간 시간 {got}"),
+        (S.broll_kind(S.Path("차트_삼성.png")) == "chart", "차트 구분"),
+        (S.broll_kind(S.Path("기사_실적.jpg")) == "article", "기사 구분"),
+        (S.broll_kind(S.Path("a.mp4")) == "video", "영상 구분"),
+        (S.choose_broll_slot("chart", 4_000_000, []) == "chart_center", "긴 차트는 가운데 크게"),
+        (S.choose_broll_slot("chart", 4_000_000, ["video_full"]) == "chart_bottom", "크게 다음엔 아래"),
+    ]
+    ok = sum(1 for c, _ in checks if c)
+    for c, name in checks:
+        if not c:
+            print(f"  X  {name}")
+    print(f"  자료 구간: {ok}/{len(checks)} 통과")
+    return ok == len(checks)
+
+
 # ── 3) 잡음 구간 환각 (C3870 사례) ──
 GOLD_NOISE = [
     ("I", ""), ("I it", ""), ("I I, I I, I", ""), ("E E", ""),
@@ -372,8 +398,9 @@ if __name__ == "__main__":
     g = run_restart()
     h = run_number_merge()
     m = run_money()
+    r = run_broll()
     n_lines = sum(len(w) for _s, w in GOLD_SCRIPT)
-    all_ok = a and b and c and d and e and f and g and h and m
+    all_ok = a and b and c and d and e and f and g and h and m and r
     print(f"\n원고 기준 총 {n_lines}줄")
     print("전부 통과 ✓" if all_ok else "기준과 다름 ✗")
     sys.exit(0 if all_ok else 1)
