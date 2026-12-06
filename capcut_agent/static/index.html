@@ -907,7 +907,8 @@
     brollSecs = texts.map((t, i) => {
       let j = old.findIndex((o, k) => !used.has(k) && o.text === t);
       if (j < 0 && old[i] && !used.has(i) && !texts.includes(old[i].text)) j = i;
-      if (j >= 0) { used.add(j); return {...old[j], text: t}; }
+      // 같은 객체를 그대로 쓴다 → 올리는 중에 대본을 고쳐도 올린 파일이 제 칸으로 들어감
+      if (j >= 0) { used.add(j); old[j].text = t; return old[j]; }
       return {text: t, place: 'auto', files: [], busy: 0};
     });
     drawBroll();
@@ -956,8 +957,9 @@
     }).join('');
   }
 
-  function brollAdd(i, paths) {
-    const s = brollSecs[i]; if (!s || !paths.length) return;
+  function brollAdd(s, paths) {
+    const i = brollSecs.indexOf(s);
+    if (i < 0 || !paths.length) return;          // 그 사이 괄호를 지웠으면 버린다
     if (s.place === 'chart_multi') {
       s.files = s.files.concat(paths).slice(0, BROLL_MULTI_MAX);
       if (s.files.length >= BROLL_MULTI_MAX && paths.length) log(`${i + 1}번: 차트 여러 개는 ${BROLL_MULTI_MAX}개까지 넣을 수 있습니다`, 'info');
@@ -983,6 +985,7 @@
     const files = [...(ev.dataTransfer?.files || [])];
     if (!files.length) return;
     const s = brollSecs[i];
+    if (!s) return;
     const take = s.place === 'chart_multi' ? files : files.slice(-1);
     s.busy += take.length; drawBroll();
     const paths = [];
@@ -995,15 +998,17 @@
       } catch (e) { log(`올리기 실패: ${f.name} (${e.message})`, 'err'); }
       s.busy--;
     }
-    brollAdd(i, paths);
+    brollAdd(s, paths);
+    drawBroll();
   }
 
   async function brollPick(i) {
-    if (brollSecs[i]?.busy) return;
+    const s = brollSecs[i];
+    if (!s || s.busy) return;
     try {
       const res = await fetch('/api/browse-multi');
       const data = await res.json();
-      brollAdd(i, data.files || []);
+      brollAdd(s, data.files || []);
     } catch (e) { log('파일 선택 실패: ' + e.message, 'err'); }
   }
 

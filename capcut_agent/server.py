@@ -3053,8 +3053,9 @@ def expand_to_clips(times: list[tuple[int, int] | None],
     for i, tm in enumerate(out):
         if tm is None:
             continue
-        if prev is not None and out[prev][1] > tm[0]:
-            cut = max(times[i][0], out[prev][0])
+        # 앞 구간보다 뒤에서 시작하면서 겹칠 때만 (순서가 뒤바뀐 구간은 그대로 둔다)
+        if prev is not None and out[prev][0] <= times[i][0] < out[prev][1]:
+            cut = times[i][0]
             out[prev] = (out[prev][0], cut)
             out[i] = (cut, tm[1])
         prev = i
@@ -3094,6 +3095,20 @@ def _slot_place(slot: dict, w: int, h: int, canvas: dict) -> dict:
     return {"scale": slot.get("scale", 1.0), "x": nx, "y": ny}
 
 
+def _readable_media(path: Path) -> bool:
+    """이미지·영상을 실제로 열 수 있는지 (깨진 파일이 1920x1080 기본값으로 들어가는 것 방지)."""
+    if path.suffix.lower() in IMAGE_EXTS and get_image_size(path):
+        return True
+    try:
+        r = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0",
+                            "-show_entries", "stream=width,height", "-of", "json", str(path)],
+                           capture_output=True, text=True)
+        st = json.loads(r.stdout or "{}").get("streams") or []
+        return bool(st and st[0].get("width") and st[0].get("height"))
+    except Exception:
+        return False
+
+
 def build_broll_overlays(sections: list[dict], times: list[tuple[int, int] | None],
                          canvas: dict, final_duration: int,
                          cutouts: dict[str, str] | None = None
@@ -3119,8 +3134,20 @@ def build_broll_overlays(sections: list[dict], times: list[tuple[int, int] | Non
         tracks[k].append(seg)
         track_end[k] = seg["target_timerange"]["start"] + seg["target_timerange"]["duration"]
 
-    for si, (sec, tm) in enumerate(zip(sections, times), 1):
-        files = [Path(f) for f in (sec.get("files") or []) if f and Path(f).exists()]
+    # 시간 순서대로 놓는다 (대본 순서와 실제 말한 순서가 다를 수 있음)
+    order = sorted(range(len(sections)),
+                   key=lambda i: times[i][0] if i < len(times) and times[i] else 1 << 62)
+    for idx in order:
+        sec, tm = sections[idx], (times[idx] if idx < len(times) else None)
+        si = sec.get("no", idx + 1)                  # 화면에 보이는 칸 번호
+        files = []
+        for f in (sec.get("files") or []):
+            if not f:
+                continue
+            if not Path(f).exists():
+                logs.append(f"⚠ {si}번 구간: 파일이 없어서 뺐습니다 — {f}")
+                continue
+            files.append(Path(f))
         if not files:
             continue
         if tm is None:
@@ -3147,10 +3174,14 @@ def build_broll_overlays(sections: list[dict], times: list[tuple[int, int] | Non
         names = []
         for a, b, f, k in parts:
             src_file = Path(cutouts[str(f)]) if str(f) in cutouts else f
+            if not _readable_media(src_file):
+                logs.append(f"⚠ {si}번 구간: 열 수 없는 파일이라 뺐습니다 — {f.name}")
+                continue
             w, h, dsec, is_img = get_media_info(src_file)
             dur = b - a
             if not is_img:
                 if not dsec:
+                    logs.append(f"⚠ {si}번 구간: 영상 길이를 읽지 못해 뺐습니다 — {f.name}")
                     continue
                 dur = min(dur, sec_to_us(dsec))            # 영상이 구간보다 짧으면 영상 길이까지만
             if dur < 100_000:
@@ -3918,7 +3949,7 @@ async def process_video(
     # 대본의 [ ]는 자료 넣을 구간 표시 → 괄호는 빼고 대본으로 쓴다 (자막에 괄호가 나오지 않게)
     script_text, broll_spans = split_broll_script(script_text)
     broll_sections = [
-        {"span": sp, "place": (broll_in[i] or {}).get("place", "auto"),
+        {"span": sp, "no": i + 1, "place": (broll_in[i] or {}).get("place", "auto"),
          "files": [f for f in ((broll_in[i] or {}).get("files") or []) if f]}
         for i, sp in enumerate(broll_spans) if i < len(broll_in)
     ]
