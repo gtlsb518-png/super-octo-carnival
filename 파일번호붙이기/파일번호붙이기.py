@@ -8,8 +8,8 @@
               "01_" 를 쓰면  01_ / 02_ / 03_
               "삼성-1 " 을 쓰면 삼성-1 / 삼성-2 ...   (앞머리 안의 첫 숫자가 증가)
 - 바꾸기 전에 미리보기로 확인, 바꾼 뒤엔 [되돌리기] 가능.
-- 끌어다 놓기는 tkinterdnd2 가 설치돼 있을 때만 됨 (pip install tkinterdnd2).
-  없어도 [파일 추가] / [폴더 추가] 버튼으로 똑같이 쓸 수 있음.
+- 끌어다 놓기용 tkinterdnd2 는 없으면 처음 실행할 때 자동 설치를 시도함.
+  설치가 안 돼도 [파일 추가] / [폴더 추가] 버튼으로 똑같이 쓸 수 있음.
 """
 import os
 import re
@@ -17,11 +17,29 @@ import datetime
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox
 
-try:
-    from tkinterdnd2 import TkinterDnD, DND_FILES
-    DND_OK = True
-except Exception:
-    DND_OK = False
+def _load_dnd():
+    """끌어다 놓기 라이브러리. 없으면 자동 설치를 한 번 시도하고, 그래도 안 되면 버튼만 사용."""
+    try:
+        from tkinterdnd2 import TkinterDnD, DND_FILES
+        return TkinterDnD, DND_FILES
+    except Exception:
+        pass
+    try:
+        import subprocess, sys, importlib, site
+        subprocess.run([sys.executable, "-m", "pip", "install", "--user", "-q",
+                        "--disable-pip-version-check", "tkinterdnd2"], timeout=180, check=True)
+        importlib.invalidate_caches()
+        user_site = site.getusersitepackages()
+        if user_site not in sys.path:
+            sys.path.append(user_site)
+        from tkinterdnd2 import TkinterDnD, DND_FILES
+        return TkinterDnD, DND_FILES
+    except Exception:
+        return None, None
+
+
+TkinterDnD, DND_FILES = _load_dnd()
+DND_OK = TkinterDnD is not None
 
 NUM_RE = re.compile(r"\d+")
 
