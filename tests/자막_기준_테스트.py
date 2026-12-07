@@ -353,6 +353,24 @@ def run_broll():
     return ok == len(checks)
 
 
+def run_sub_marks():
+    """자막 기호 정리: 앞·중간 기호 빼기, 끝의 , ? ! 하나만 남기기, 숫자 표기는 그대로."""
+    cases = [("?기름값?이야", "기름값이야"), ("그 ?달력?을 넘겨보니깐", "그 달력을 넘겨보니깐"),
+             ("!LG전자! 체크해", "LG전자 체크해"), ("맞았을까, 틀렸을까?", "맞았을까, 틀렸을까?"),
+             ("넘겼어!", "넘겼어!"), ("왜?! 진짜?", "왜! 진짜?"), ("돈 넣은 건,", "돈 넣은 건,"),
+             ("첫째, 5,100.", "첫째, 5,100"), ("3.7% 올랐어", "3.7% 올랐어"), ("삼화콘덴서 +26%", "삼화콘덴서 +26%"),
+             ('"에이, 틀렸네', "에이, 틀렸네"), ("10,405원에", "10,405원에"), ("SK-하이닉스", "SK-하이닉스")]
+    ok = 0
+    for src, want in cases:
+        got = S.strip_periods(src)
+        if got == want:
+            ok += 1
+        else:
+            print(f"  X  {src!r} → {got!r} (기준 {want!r})")
+    print(f"  자막 기호 정리: {ok}/{len(cases)} 통과")
+    return ok == len(cases)
+
+
 def run_min_clip():
     """'몇 초 미만 클립 버리기' — 무음 컷 클립과 반복 자르기 조각 모두 기준보다 짧으면 안 된다."""
     lens = [1.0, 0.3, 0.7, 2.0, 0.5]
@@ -472,8 +490,9 @@ if __name__ == "__main__":
     r = run_broll()
     mc = run_min_clip()
     bn = run_broll_numbers()
+    sm = run_sub_marks()
     n_lines = sum(len(w) for _s, w in GOLD_SCRIPT)
-    all_ok = a and b and c and d and e and f and g and h and m and r and mc and bn
+    all_ok = a and b and c and d and e and f and g and h and m and r and mc and bn and sm
     print(f"\n원고 기준 총 {n_lines}줄")
     print("전부 통과 ✓" if all_ok else "기준과 다름 ✗")
     sys.exit(0 if all_ok else 1)

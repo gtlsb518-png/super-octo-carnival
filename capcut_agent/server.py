@@ -1462,8 +1462,29 @@ def strip_periods(text: str) -> str:
     out = re.sub(r"(?<!\d),(?=\S)|,(?=[^\d\s])", ", ", out)   # "두고,새" → "두고, 새"
     # 숫자 사이 쉼표는 천 단위 표기라 띄우지 않는다 ("10,405원" → "10, 405원" 방지)
     out = re.sub(r"\s{2,}", " ", out).strip()
-    # 자막 끝에 남는 쉼표는 지운다 ("돈 넣은 건," → "돈 넣은 건")
-    return out.rstrip(",").strip()
+    # 어절마다 기호 정리 (사용자 요청 2026-12: 찾기 표시 기호가 자막에 남지 않게)
+    #  - 말 앞에 붙은 기호, 말 중간 기호는 뺀다      '?기름값?이야' → '기름값이야'
+    #  - 말 뒤에 붙은 , ? ! 는 하나만 남긴다          '틀렸을까?' '맞았을까,' 그대로
+    #  - 숫자 표기는 그대로                           '5,100' '3.7%' '+26%'
+    out = " ".join(w for w in (_clean_word_marks(t) for t in out.split(" ")) if w)
+    # ※ 예전에는 자막 끝 쉼표를 지웠지만, 사용자 요청으로 끝의 , ? ! 는 남긴다
+    return out.strip()
+
+
+def _clean_word_marks(tok: str) -> str:
+    tok = re.sub(r"[^\w,.?!%+\-]", "", tok)                          # 따옴표·; 등 남은 특수기호
+    m = re.search(r"[,.?!]+$", tok)
+    tail = m.group(0) if m else ""
+    body = tok[:len(tok) - len(tail)]
+    lead = re.match(r"(?:[,.?!%]|[+\-](?!\d))+", body)
+    lead = lead.group(0) if lead else ""
+    body = body[len(lead):]                                            # 앞에 붙은 기호
+    body = re.sub(r"[?!]", "", body)                                   # 중간 ? !
+    body = re.sub(r"(?<!\d)[,.]|[,.](?!\d)", "", body)               # 숫자 사이 아닌 , .
+    keep = next((c for c in reversed(tail) if c in ",?!"), "")        # 끝 기호 하나만 (마침표는 빼기)
+    if lead and keep and keep in lead:                                 # '!LG전자!' 처럼 양쪽 = 찾기 표시
+        keep = ""
+    return body + keep if body else ""
 
 
 def unify_latin_words(segments: list[dict]) -> int:
