@@ -260,6 +260,13 @@
   </style>
 </head>
 <body>
+<!-- index.html 을 폴더에서 바로 열면(file://) 서버가 없어서 파일 열기·끌어다 놓기·draft 만들기가 안 된다 -->
+<div id="no-server" style="display:none; background:#7f1d1d; color:#fff; padding:14px 18px; font-size:14px; line-height:1.7;">
+  ⚠ 지금은 프로그램(서버) 없이 화면만 열려 있어서 <b>파일 열기 · 끌어다 놓기 · draft 만들기가 안 됩니다.</b><br>
+  <b>설치및실행.bat</b> 을 실행하고 검은 창을 켜 둔 채, 브라우저 주소창에 <b>http://localhost:8765</b> 로 들어오세요.
+  검은 창이 바로 꺼지거나 오류가 나오면 그 내용을 알려주세요.
+</div>
+<script>if (location.protocol === 'file:') document.getElementById('no-server').style.display = 'block';</script>
 
 <header>
   <div class="logo">C</div>
@@ -468,7 +475,7 @@
       <button class="btn btn-ghost" style="padding:5px 12px; font-size:11px;" onclick="toggleAllBg(false)">전체 해제</button>
       <label style="font-size:12px; color:var(--muted);">획 크기
         <input type="number" id="stroke-size" value="15" min="0" max="100" step="1"
-          onchange="brollModel.forEach(b => b.items.forEach(i => makeCutPreview(i.obj)))"
+          onchange="brollModel.forEach(b => b.items.forEach(i => [i.obj, ...(i.obj.extras || [])].forEach(makeCutPreview)))"
           style="width:56px; background:#000; border:1px solid var(--border); border-radius:var(--radius);
                  color:var(--text); font-family:var(--mono); font-size:12px; padding:4px 6px; outline:none;" /></label>
       <label style="display:flex; align-items:center; gap:8px; cursor:pointer; font-size:12px;">
@@ -767,7 +774,7 @@
     }
 
     // [ ] 자료는 자막 시간에 맞춰 넣는다 → 자막이 꺼져 있으면 자료가 하나도 안 들어간다
-    const nBroll = brollPayload().reduce((a, b) => a + b.items.reduce((x, i) => x + i.files.length, 0), 0);
+    const nBroll = brollPayload().reduce((a, b) => a + b.items.reduce((x, i) => x + i.files.length + i.extras.length, 0), 0);
     if (nBroll && !chk('use-subtitle', false)) {
       if (confirm(`[ ] 자료 ${nBroll}개는 자막 시간에 맞춰 들어가요.\n자막 생성(Whisper)이 꺼져 있어서 지금은 자료가 들어가지 않아요.\n\n[확인] 자막 생성을 켜고 진행\n[취소] 자료 없이 진행`)) {
         document.getElementById('use-subtitle').checked = true;
@@ -920,6 +927,9 @@
   let brollModel = [];          // [{clean, items:[{obj, text, keyword}]}]
   let unmatched = [];           // 번호가 맞는 칸이 없는 파일 경로
   let brollKey = null;
+  const objById = new Map();    // 자료 객체 id → 객체 (추가 자료 핸들러용)
+  let objSeq = 0;
+  function reg(o) { o.id = ++objSeq; o.extras = o.extras || []; objById.set(o.id, o); return o; }
 
   function stripMarks(t) {
     const kws = [];
@@ -958,7 +968,7 @@
   }
 
   function numObj(no) {
-    if (!numState.has(no)) numState.set(no, {no, place: 'auto', bg: 'none', files: [], busy: 0});
+    if (!numState.has(no)) numState.set(no, reg({no, place: 'auto', bg: 'none', files: [], busy: 0}));
     return numState.get(no);
   }
 
@@ -979,7 +989,7 @@
         if (j < 0 && oldPlain[pi] && !used.has(pi) && !plainKeys.includes(oldPlain[pi].key)) j = pi;
         let o;
         if (j >= 0) { used.add(j); o = oldPlain[j]; o.key = b.content; }
-        else o = {key: b.content, place: 'auto', bg: 'none', files: [], busy: 0};
+        else o = reg({key: b.content, place: 'auto', bg: 'none', files: [], busy: 0});
         plainSecs.push(o); pi++;
         return {obj: o, text: it.text, keyword: it.keyword};
       });
@@ -1022,10 +1032,12 @@
     </div>`;
   }
 
-  function placeSelect(bi, ii, cur) {
-    const opts = BROLL_PLACES.map(([v, l]) => `<option value="${v}" ${cur === v ? 'selected' : ''}>${l}</option>`).join('');
+  function placeSelect(bi, ii, cur, onch) {
+    const opts = BROLL_PLACES.filter(([v]) => !onch || v !== 'chart_multi')
+      .map(([v, l]) => `<option value="${v}" ${cur === v ? 'selected' : ''}>${l}</option>`).join('');
+    onch = onch || `brollPlace(${bi}, ${ii}, this.value)`;
     return `<label style="color:var(--muted); font-size:12px;">자리
-      <select onchange="brollPlace(${bi}, ${ii}, this.value)"
+      <select onchange="${onch}"
         style="background:#000; color:var(--text); border:1px solid var(--border); border-radius:var(--radius);
                font-family:var(--mono); font-size:12px; padding:4px 6px; margin-left:4px;">${opts}</select></label>`;
   }
@@ -1034,11 +1046,12 @@
   const isImg = p => IMG_EXTS.some(e => p.toLowerCase().endsWith(e));
 
   // 이미지일 때만: 배경 그대로 / 배경제거 / 배경제거 + 흰 테두리
-  function bgSelect(bi, ii, o) {
+  function bgSelect(bi, ii, o, onch) {
     if (!o.files.some(isImg)) return '';
+    onch = onch || `brollBg(${bi}, ${ii}, this.value)`;
     const opts = [['none', '배경 그대로'], ['cut', '배경제거'], ['cut_stroke', '배경제거 + 흰 테두리']]
       .map(([v, l]) => `<option value="${v}" ${o.bg === v ? 'selected' : ''}>${l}</option>`).join('');
-    return `<select onchange="brollBg(${bi}, ${ii}, this.value)"
+    return `<select onchange="${onch}"
       style="background:#000; color:var(--text); border:1px solid var(--border); border-radius:var(--radius);
              font-family:var(--mono); font-size:12px; padding:4px 6px;">${opts}</select>`;
   }
@@ -1096,6 +1109,7 @@
                       text-align:center; font-size:11px; color:var(--muted); cursor:pointer;">${hint}</div>`
             : `<div ondragover="event.preventDefault();" ondrop="brollDrop(event, ${bi}, ${ii})"
                    style="font-size:10px; color:var(--muted); margin-top:4px;">↳ 다른 파일을 여기로 끌어다 놓으면 바뀝니다</div>`}
+          ${extrasHtml(o)}
         </div>`;
       }).join('');
       return `<div class="broll-sec" style="margin-top:10px; border:1px solid ${missing ? '#5a4410' : 'var(--border)'};
@@ -1126,6 +1140,60 @@
   }
 
   function itemAt(bi, ii) { return brollModel[bi]?.items[ii]?.obj; }
+
+  // ── 추가 자료: 이 문장에 더 넣은 자료는 위 줄에 쌓인다 ──
+  function extrasHtml(o) {
+    const rows = o.extras.map((e, j) => `
+      <div style="margin-top:6px; margin-left:14px; padding-left:10px; border-left:2px dashed #6b21a8;">
+        <div style="display:flex; gap:10px; align-items:center; flex-wrap:wrap; font-size:12px;">
+          <span style="flex:1; color:#c084fc;">＋ 추가 자료 ${j + 1} · 위 줄에 쌓임</span>
+          ${bgSelect(0, 0, e, `extraBg(${e.id}, this.value)`)}
+          ${placeSelect(0, 0, e.place, `extraPlace(${e.id}, this.value)`)}
+        </div>
+        ${e.files.map(p => fileRow(p, `extraRemove(${o.id}, ${e.id})`, e)).join('')}
+      </div>`).join('');
+    const busy = o.extraBusy ? `올리는 중... (${o.extraBusy}개)` : '＋ 자료 더 넣기 — 끌어다 놓거나 클릭 (지금 자료 위에 쌓여 나옵니다)';
+    return rows + `<div onclick="extraPick(${o.id})"
+         ondragover="event.preventDefault(); this.style.borderColor='#a855f7';"
+         ondragleave="this.style.borderColor='#3b2a4d';"
+         ondrop="extraDrop(event, ${o.id})"
+         style="margin-top:6px; margin-left:14px; border:1px dashed #3b2a4d; border-radius:var(--radius); padding:6px;
+                text-align:center; font-size:11px; color:#a78bfa; cursor:pointer;">${busy}</div>`;
+  }
+
+  function extraAdd(o, paths) {
+    for (const p of paths) {
+      const e = reg({no: null, place: 'auto', bg: 'none', files: [p], busy: 0});
+      o.extras.push(e);
+    }
+    drawBroll();
+  }
+
+  async function extraDrop(ev, id) {
+    ev.preventDefault(); ev.stopPropagation();
+    const o = objById.get(id); if (!o) return;
+    const files = [...(ev.dataTransfer?.files || [])];
+    if (!files.length) return;
+    o.extraBusy = (o.extraBusy || 0) + files.length; drawBroll();
+    const paths = [];
+    for (const f of files) { paths.push(...await uploadFiles([f], null)); o.extraBusy--; }
+    extraAdd(o, paths);
+  }
+
+  async function extraPick(id) {
+    const o = objById.get(id); if (!o || o.extraBusy) return;
+    try {
+      const data = await (await fetch('/api/browse-multi')).json();
+      extraAdd(o, data.files || []);
+    } catch (e) { log('파일 선택 실패: ' + e.message, 'err'); }
+  }
+
+  function extraRemove(oid, eid) {
+    const o = objById.get(oid); if (!o) return;
+    o.extras = o.extras.filter(e => e.id !== eid); drawBroll();
+  }
+  function extraPlace(id, v) { const e = objById.get(id); if (e) { e.place = v; drawBroll(); } }
+  function extraBg(id, v) { const e = objById.get(id); if (e) { e.bg = v; drawBroll(); makeCutPreview(e); } }
 
   function brollAdd(o, paths) {
     if (!o || !paths.length) return;
@@ -1272,7 +1340,10 @@
   }
 
   function brollPayload() {
-    return brollModel.map(b => ({items: b.items.map(i => ({place: i.obj.place, bg: i.obj.bg, files: i.obj.files}))}));
+    return brollModel.map(b => ({items: b.items.map(i => ({
+      place: i.obj.place, bg: i.obj.bg, files: i.obj.files,
+      extras: (i.obj.extras || []).map(e => ({place: e.place, bg: e.bg, files: e.files})),
+    }))}));
   }
 
   // ── 날짜·효과 켜기/끄기 (기본 끄기) ─────────────────────────

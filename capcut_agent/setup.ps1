@@ -47,9 +47,15 @@ try {
     }
 
     # 2) Python packages (core; subtitles are optional) ------------------
-    Write-Host "[2/4] installing packages (fastapi / uvicorn) ..."
-    & $py -m pip install --disable-pip-version-check --no-warn-script-location fastapi uvicorn python-multipart
-    if ($LASTEXITCODE -ne 0) { throw "pip install failed" }
+    # already installed -> skip (no internet needed to start the program every time)
+    & $py -c "import fastapi, uvicorn, multipart" 2>$null
+    if ($LASTEXITCODE -eq 0) {
+        Write-Host "[2/4] packages already installed - skip"
+    } else {
+        Write-Host "[2/4] installing packages (fastapi / uvicorn) ..."
+        & $py -m pip install --disable-pip-version-check --no-warn-script-location fastapi uvicorn python-multipart
+        if ($LASTEXITCODE -ne 0) { throw "pip install failed" }
+    }
 
     # 3) ffmpeg (portable) ----------------------------------------------
     if (-not (Test-Path $ffExe)) {

@@ -3271,7 +3271,7 @@ def build_broll_overlays(sections: list[dict], times: list[tuple[int, int] | Non
                                       "files": sec.get("files") or []}]
         starts = (item_starts[idx] if item_starts and idx < len(item_starts) else None) or []
         bno = sec.get("no", idx + 1)
-        if not any(it.get("files") for it in items):
+        if not any(it.get("files") or it.get("extras") for it in items):
             continue
         if tm is None:
             logs.append(f"⚠ {bno}번 괄호: 자막에서 대본 위치를 못 찾아 자료를 넣지 않았습니다")
@@ -3282,6 +3282,23 @@ def build_broll_overlays(sections: list[dict], times: list[tuple[int, int] | Non
         if t1 - t0 < 100_000:
             logs.append(f"⚠ {bno}번 괄호: 자막 길이가 너무 짧아 건너뜁니다")
             continue
+
+        # 사용자가 더 넣은 자료: 이 괄호의 자료들 '위' 줄에 쌓는다 (나중에 한꺼번에 놓음)
+        pending_extras: list[tuple[int, dict, str]] = []     # (시작 us, extra, 이름)
+
+        def place_extras(base_lane: int):
+            for j, (a, ex, si) in enumerate(pending_extras):
+                files = [f for f in (usable(x, si) for x in ex.get("files") or []) if f]
+                if not files:
+                    continue
+                f = files[0]
+                slot_name = pick_slot(ex.get("place") or "auto", f, t1 - a)
+                seg = make_seg(f, a, t1, BROLL_SLOTS[slot_name], si)
+                if seg:
+                    put(base_lane + j, seg)
+                    history.append(slot_name)
+                    logs.append(f"{si} 추가 자료 {a / 1e6:.1f}~{t1 / 1e6:.1f}초 · {base_lane + j + 1}번째 줄 · "
+                                f"{BROLL_SLOTS[slot_name]['label']} · {f.name}")
 
         # ── 번호 없는 괄호: 예전처럼 (차트 여러 개면 나란히, 아니면 나눠서 차례로) ──
         if len(items) == 1 and items[0].get("no") is None:
@@ -3319,18 +3336,21 @@ def build_broll_overlays(sections: list[dict], times: list[tuple[int, int] | Non
                     history.append(slot_name)
                 logs.append(f"{si} {t0 / 1e6:.1f}~{t1 / 1e6:.1f}초 · "
                             f"{BROLL_SLOTS[slot_name]['label']} · {', '.join(names)}")
+            pending_extras = [(t0, ex, si) for ex in it.get("extras") or []]
+            place_extras(len(files) if multi else (1 if files else 0))
             continue
 
         # ── 번호 있는 괄호: 번호마다 한 줄씩 위로 쌓는다 ──
         multi_idx = [k for k, it in enumerate(items) if it.get("place") == "chart_multi"]
         for k, it in enumerate(items):
             si = f"{it['no']}번" if it.get("no") is not None else f"{bno}번 괄호"
+            a = t0 if k == 0 else max(t0, min(starts[k] if k < len(starts) and starts[k]
+                                              is not None else t0, t1 - 100_000))
+            pending_extras.extend((a, ex, si) for ex in it.get("extras") or [])
             files = [f for f in (usable(x, si) for x in it.get("files") or []) if f]
             if not files:
                 continue
             f = files[0]                                 # 번호마다 자료 하나
-            a = t0 if k == 0 else max(t0, min(starts[k] if k < len(starts) and starts[k]
-                                              is not None else t0, t1 - 100_000))
             place = it.get("place") or "auto"
             if place == "chart_multi" and len(multi_idx) >= 2:
                 j = multi_idx.index(k)
@@ -3345,6 +3365,7 @@ def build_broll_overlays(sections: list[dict], times: list[tuple[int, int] | Non
                 history.append(slot_name)
                 logs.append(f"{si} {a / 1e6:.1f}~{t1 / 1e6:.1f}초 · {k + 1}번째 줄 · "
                             f"{BROLL_SLOTS[slot_name]['label']} · {f.name}")
+        place_extras(len(items))
     return materials, tracks, logs
 
 
@@ -3668,7 +3689,8 @@ def build_draft(
             extra_materials.extend(b_mats)
             for sec in broll_sections:
                 for it in sec.get("items") or [sec]:
-                    broll_files.extend(Path(f) for f in (it.get("files") or []) if f)
+                    for x in [it] + (it.get("extras") or []):
+                        broll_files.extend(Path(f) for f in (x.get("files") or []) if f)
             if broll_log is not None:
                 broll_log.extend(b_logs)
 
@@ -4105,9 +4127,16 @@ async def process_video(
         for k, it in enumerate(br["items"]):
             g = got_items[k] if k < len(got_items) and isinstance(got_items[k], dict) else {}
             bg = g.get("bg") if g.get("bg") in ("cut", "cut_stroke") else "none"
+            # 사용자가 이 문장에 더 넣은 자료 → 위로 쌓는다
+            extras = []
+            for e in (g.get("extras") or []):
+                if isinstance(e, dict) and e.get("files"):
+                    extras.append({"place": e.get("place", "auto"),
+                                   "bg": e.get("bg") if e.get("bg") in ("cut", "cut_stroke") else "none",
+                                   "files": [f for f in e["files"] if f][:1]})
             items.append({**it, "place": g.get("place", "auto"), "bg": bg,
-                          "files": [f for f in (g.get("files") or []) if f]})
-        if any(it["files"] for it in items):
+                          "files": [f for f in (g.get("files") or []) if f], "extras": extras})
+        if any(it["files"] or it["extras"] for it in items):
             broll_sections.append({"span": br["span"], "no": i + 1, "items": items})
 
     # 자막 글자 수: 0 이하면 '자동' → 화면 비율(숏츠/롱폼)에 맞는 권장값
@@ -4349,7 +4378,7 @@ async def process_video(
             # ── 대본 [ ] 자료 중 '배경제거'를 고른 이미지 (흰 테두리는 항목마다 선택) ──
             b_cut: dict[bool, list[Path]] = {False: [], True: []}
             for sec in broll_sections:
-                for it in sec["items"]:
+                for it in [x for i0 in sec["items"] for x in [i0] + i0.get("extras", [])]:
                     if it.get("bg") in ("cut", "cut_stroke"):
                         for f in it["files"]:
                             fp = Path(f)
@@ -4387,7 +4416,8 @@ async def process_video(
                     yield f"data: {json.dumps({'step': 'draft', 'msg': done_msg})}\n\n"
 
             if broll_sections:
-                n_f = sum(len(it["files"]) for b in broll_sections for it in b["items"])
+                n_f = sum(len(it["files"]) + sum(len(e["files"]) for e in it.get("extras", []))
+                          for b in broll_sections for it in b["items"])
                 yield f"data: {json.dumps({'step': 'draft', 'msg': f'대본 [ ] 구간 {len(broll_sections)}곳에 자료 {n_f}개 넣는 중...'})}\n\n"
             yield f"data: {json.dumps({'step': 'draft', 'msg': f'CapCut draft 생성 중... ({ratio})'})}\n\n"
             name = video.stem
