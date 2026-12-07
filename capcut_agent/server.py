@@ -3295,7 +3295,8 @@ def _readable_media(path: Path) -> bool:
 def build_broll_overlays(sections: list[dict], times: list[tuple[int, int] | None],
                          canvas: dict, final_duration: int,
                          cutouts: dict[str, str] | None = None,
-                         item_starts: list[list[int | None]] | None = None
+                         item_starts: list[list[int | None]] | None = None,
+                         summary: list[dict] | None = None
                          ) -> tuple[list[dict], list[list[dict]], list[str]]:
     """
     sections: 대본 [ ] 순서. {"no": 칸 번호, "items": [{"no", "keyword", "place", "files"}]}
@@ -3313,6 +3314,12 @@ def build_broll_overlays(sections: list[dict], times: list[tuple[int, int] | Non
     logs: list[str] = []
     history: list[str] = []
     track_end: list[int] = []
+    placed: list[dict] = []          # 결과 요약표용 (화면에 표로 보여줌)
+
+    def note(si, a, b, lane, slot_name, fname, extra=False):
+        placed.append({"name": str(si), "start": round(a / 1e6, 2), "end": round(b / 1e6, 2),
+                       "lane": lane + 1, "slot": BROLL_SLOTS[slot_name]["label"],
+                       "file": fname, "extra": extra})
 
     def put(k: int, seg: dict):
         while len(tracks) <= k:
@@ -3395,6 +3402,7 @@ def build_broll_overlays(sections: list[dict], times: list[tuple[int, int] | Non
                 if seg:
                     put(base_lane + j, seg)
                     history.append(slot_name)
+                    note(si, a, a + seg["target_timerange"]["duration"], base_lane + j, slot_name, f.name, True)
                     logs.append(f"{si} 추가 자료 {a / 1e6:.1f}~{t1 / 1e6:.1f}초 · {base_lane + j + 1}번째 줄 · "
                                 f"{BROLL_SLOTS[slot_name]['label']} · {f.name}")
 
@@ -3425,6 +3433,7 @@ def build_broll_overlays(sections: list[dict], times: list[tuple[int, int] | Non
                 seg = make_seg(f, a, b, slot, si)
                 if seg:
                     put(lane, seg)
+                    note(si, a, a + seg["target_timerange"]["duration"], lane, slot_name, f.name)
                     if not multi:
                         history.append(slot_name)
                     names.append(f.name)
@@ -3460,9 +3469,13 @@ def build_broll_overlays(sections: list[dict], times: list[tuple[int, int] | Non
             if seg:
                 put(k, seg)
                 history.append(slot_name)
+                note(si, a, a + seg["target_timerange"]["duration"], k, slot_name, f.name)
                 logs.append(f"{si} {a / 1e6:.1f}~{t1 / 1e6:.1f}초 · {k + 1}번째 줄 · "
                             f"{BROLL_SLOTS[slot_name]['label']} · {f.name}")
         place_extras(len(items))
+    if summary is not None:
+        summary.extend({"warn": True, "msg": l} for l in logs if l.startswith("⚠"))
+        summary.extend(sorted(placed, key=lambda x: (x["start"], x["lane"])))
     return materials, tracks, logs
 
 
@@ -3634,6 +3647,7 @@ def build_draft(
     keep_override: list[tuple[float, float, int, int]] | None = None,
     broll_sections: list[dict] | None = None,
     broll_log: list[str] | None = None,
+    broll_summary: list[dict] | None = None,
 ) -> Path:
     """
     keep_override: 처리 중에 확정한 컷 클립(같은 말 반복 자르기까지 반영). 있으면 그대로 쓴다.
@@ -3770,6 +3784,8 @@ def build_draft(
         if not sub_chunks:
             if broll_log is not None:
                 broll_log.append("⚠ 자막이 없어서 [ ] 구간 자료를 넣지 못했습니다 (자막 켜고 다시 실행)")
+            if broll_summary is not None:
+                broll_summary.append({"warn": True, "msg": "⚠ 자막이 없어서 [ ] 자료를 하나도 넣지 못했습니다 — 자막 생성을 켜고 다시 실행하세요"})
         else:
             times = locate_script_spans(script_text, [tuple(s["span"]) for s in broll_sections],
                                         sub_chunks)
@@ -3783,7 +3799,7 @@ def build_draft(
                     if later and tm else []
                 item_starts.append([tm[0] if tm else None] + [x[0] if x else None for x in found])
             b_mats, broll_tracks, b_logs = build_broll_overlays(
-                broll_sections, times, canvas, final_duration, cutouts, item_starts)
+                broll_sections, times, canvas, final_duration, cutouts, item_starts, broll_summary)
             extra_materials.extend(b_mats)
             for sec in broll_sections:
                 for it in sec.get("items") or [sec]:
@@ -4521,6 +4537,7 @@ async def process_video(
             yield f"data: {json.dumps({'step': 'draft', 'msg': f'CapCut draft 생성 중... ({ratio})'})}\n\n"
             name = video.stem
             b_log: list[str] = []
+            b_sum: list[dict] = []
             # keep_override: 같은 말 반복 자르기까지 반영된 클립을 그대로 draft에 쓴다
             # (예전엔 draft에서 무음 기준으로 다시 계산해서, 반복 자른 게 영상에 안 들어갔다)
             draft_dir = build_draft(video, silences, duration, OUTPUT_DIR, name, raw_subs, ratio,
@@ -4528,11 +4545,11 @@ async def process_video(
                                     title_text, date_text, effect_dur, bg_files,
                                     True, stroke_size, 0.6, bool(unify_place),
                                     head_trim / 1000.0, tail_trim / 1000.0, min_clip, drop_set,
-                                    cutouts, keep_ranges, broll_sections, b_log)
+                                    cutouts, keep_ranges, broll_sections, b_log, b_sum)
             for ln in b_log:
                 yield f"data: {json.dumps({'step': 'draft', 'msg': ln})}\n\n"
 
-            yield f"data: {json.dumps({'step': 'done', 'msg': 'draft 생성 완료!', 'draft_dir': str(draft_dir), 'silence_count': len(silences), 'clip_count': len(keep_ranges), 'subtitle_count': subtitle_count, 'append_count': len(valid_appends)})}\n\n"
+            yield f"data: {json.dumps({'step': 'done', 'msg': 'draft 생성 완료!', 'draft_dir': str(draft_dir), 'silence_count': len(silences), 'clip_count': len(keep_ranges), 'subtitle_count': subtitle_count, 'append_count': len(valid_appends), 'broll': b_sum if broll_sections else None})}\n\n"
 
         except Exception as e:
             yield f"data: {json.dumps({'step': 'error', 'msg': str(e)})}\n\n"
@@ -4631,6 +4648,18 @@ async def browse_files():
         return JSONResponse({"files": [str(p) for p in ordered]})
     except Exception as e:
         return JSONResponse({"files": [], "error": str(e)})
+
+
+@app.get("/api/slots")
+async def get_slots(ratio: str = "9:16"):
+    """화면의 '자리 미리보기'용: 자리 수치(캡컷 크기·위치)와 화면 크기를 그대로 준다."""
+    canvas = CANVAS_PRESETS.get(ratio, CANVAS_PRESETS["9:16"])
+    return JSONResponse({
+        "canvas": {"w": canvas["width"], "h": canvas["height"], "subtitle_y": canvas["subtitle_y"]},
+        "slots": BROLL_SLOTS,
+        "multi": {str(n): chart_multi_layout(n) for n in range(2, CHART_MULTI_MAX + 1)},
+        "kind_slots": BROLL_KIND_SLOTS,
+    })
 
 
 @app.get("/api/cutout-preview")

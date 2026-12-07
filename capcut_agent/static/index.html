@@ -427,11 +427,13 @@
         <span style="display:flex; gap:6px; flex-shrink:0; margin-left:10px;">
           <button class="btn btn-ghost" style="padding:5px 12px; font-size:11px; white-space:nowrap;"
                   onclick="document.getElementById('script-file').click()">📄 .txt 불러오기</button>
+          <button class="btn btn-ghost" style="padding:5px 12px; font-size:11px; white-space:nowrap;"
+                  onclick="resetWork()" title="저장된 대본·자료 칸을 지우고 처음부터">🗑 새로 시작</button>
           <button class="btn btn-primary" style="padding:5px 12px; font-size:11px; white-space:nowrap;"
                   onclick="wrapSentences()">✂ 문장마다 [ ] 만들기</button>
         </span>
       </label>
-      <textarea id="script-text" rows="5" oninput="renderBroll()"
+      <textarea id="script-text" rows="5" oninput="renderBroll(); saveWorkSoon()"
         placeholder="영상 대본을 여기에 붙여넣으세요. 실제 발화와 조금 달라도 됩니다 — 비슷한 부분만 대본 텍스트로 교체되고, 대본에 없는 애드립은 인식 결과가 그대로 유지됩니다."
         style="width:100%; background:#000; border:1px solid var(--border); border-radius:var(--radius);
                color:var(--text); font-family:var(--mono); font-size:12px; padding:10px 14px;
@@ -589,6 +591,7 @@
   <div id="result-section">
     <div class="result-box">
       <h3>✅ draft 생성 완료</h3>
+      <div id="broll-result"></div>
       <div class="result-stats">
         <div class="stat">
           <div class="val" id="stat-silence">0</div>
@@ -697,6 +700,7 @@
     val = val.trim();
     if (!val) return;
     videoPath = val;
+    saveWorkSoon();
     document.getElementById('file-info').textContent = `📎 경로 설정됨: ${val}`;
     updateRunBtn();
     log(`경로 입력: ${val}`, 'info');
@@ -875,8 +879,31 @@
       if (data.subtitle_count > 0) {
         log(`✅ 자막 클립 ${data.subtitle_count}개 타임라인에 삽입 완료`, 'ok');
       }
+      renderBrollResult(data.broll);
       document.getElementById('result-section').style.display = 'block';
     }
+  }
+
+  // ── 자료 결과 요약표 (빠진 자료는 맨 위에) ─────────────────
+  function renderBrollResult(rows) {
+    const box = document.getElementById('broll-result');
+    if (!rows) { box.innerHTML = ''; return; }
+    const warns = rows.filter(r => r.warn), ok = rows.filter(r => !r.warn);
+    const fmt = t => { const m = Math.floor(t / 60), s = (t % 60).toFixed(1); return m ? `${m}:${s.padStart(4, '0')}` : `${s}초`; };
+    box.innerHTML = `<div style="margin:6px 0 14px; font-size:12px;">
+      <div style="color:var(--muted); margin-bottom:6px;">📋 자료 결과 — 넣은 자료 ${ok.length}개${warns.length ? ` · <span style="color:var(--warn);">빠진 것 ${warns.length}개</span>` : ''}</div>
+      ${warns.map(w => `<div style="color:var(--warn); padding:3px 0;">${escHtml(w.msg)}</div>`).join('')}
+      ${ok.length ? `<div style="max-height:260px; overflow-y:auto; border:1px solid var(--border); border-radius:var(--radius);">
+        <table style="width:100%; border-collapse:collapse; font-size:12px;">
+          <tr style="color:var(--muted); text-align:left; position:sticky; top:0; background:var(--surface);">
+            <th style="padding:6px 8px;">번호</th><th>시간</th><th>줄</th><th>자리</th><th>파일</th></tr>
+          ${ok.map(r => `<tr style="border-top:1px solid var(--border);">
+            <td style="padding:5px 8px; color:var(--accent); white-space:nowrap;">${escHtml(r.name)}${r.extra ? ' <span style="color:#c084fc;">＋추가</span>' : ''}</td>
+            <td style="white-space:nowrap;">${fmt(r.start)} ~ ${fmt(r.end)}</td>
+            <td>${r.lane}번째</td><td style="white-space:nowrap;">${escHtml(r.slot)}</td>
+            <td style="color:var(--text); word-break:break-all;">${escHtml(r.file)}</td></tr>`).join('')}
+        </table></div>` : ''}
+    </div>`;
   }
 
   function showSilences(silences) {
@@ -1092,6 +1119,7 @@
   }
 
   function drawBroll() {
+    saveWorkSoon();
     document.getElementById('broll-all').style.display = brollModel.length ? 'block' : 'none';
     // 같은 번호가 두 번 나오면 같은 칸을 같이 써서 자료가 두 번 들어간다 → 알려준다
     const seen = {};
@@ -1130,13 +1158,18 @@
           ${extrasHtml(o)}
         </div>`;
       }).join('');
+      const pv = previewLayers(b).length ? `<div onmouseenter="showSlotPop(event, ${bi})" onmouseleave="hideSlotPop()"
+             style="cursor:zoom-in;" title="마우스를 올리면 크게">${previewHtml(b, 96)}</div>` : '';
       return `<div class="broll-sec" style="margin-top:10px; border:1px solid ${missing ? '#5a4410' : 'var(--border)'};
-                  border-radius:var(--radius); padding:10px 12px;">
-        <div style="display:flex; gap:10px; align-items:center; font-size:12px;">
-          <strong style="color:var(--accent); white-space:nowrap;">${head}</strong>
-          <span style="flex:1; color:var(--text); overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">[${escHtml(b.clean.trim())}]</span>
+                  border-radius:var(--radius); padding:10px 12px; display:flex; gap:12px;">
+        <div style="flex:1; min-width:0;">
+          <div style="display:flex; gap:10px; align-items:center; font-size:12px;">
+            <strong style="color:var(--accent); white-space:nowrap;">${head}</strong>
+            <span style="flex:1; color:var(--text); overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">[${escHtml(b.clean.trim())}]</span>
+          </div>
+          ${rows}
         </div>
-        ${rows}
+        ${pv}
       </div>`;
     }).join('');
     // 번호 안 맞는 파일
@@ -1158,6 +1191,133 @@
   }
 
   function itemAt(bi, ii) { return brollModel[bi]?.items[ii]?.obj; }
+
+  // ── 자리 미리보기: 캡컷과 같은 수치로 9:16 화면에 자료 위치·크기를 그린다 ──
+  let SLOTS = null;
+  const sizeCache = {};
+  let drawQueued = false;
+  function scheduleDraw() {
+    if (drawQueued) return; drawQueued = true;
+    requestAnimationFrame(() => { drawQueued = false; drawBroll(); });
+  }
+  function loadSlots() {
+    const r = document.querySelector('input[name="ratio"]:checked')?.value || '9:16';
+    fetch('/api/slots?ratio=' + encodeURIComponent(r)).then(x => x.json()).then(d => { SLOTS = d; scheduleDraw(); }).catch(() => {});
+  }
+  loadSlots();
+  document.querySelectorAll('input[name="ratio"]').forEach(el => el.addEventListener('change', loadSlots));
+
+  function mediaSize(p) {                       // 미리보기 그림의 실제 비율 (썸네일로 잰다)
+    if (sizeCache[p]) return sizeCache[p] === 'loading' ? null : sizeCache[p];
+    sizeCache[p] = 'loading';
+    const im = new Image();
+    im.onload = () => { sizeCache[p] = [im.naturalWidth || 16, im.naturalHeight || 9]; scheduleDraw(); };
+    im.onerror = () => { sizeCache[p] = [16, 9]; scheduleDraw(); };
+    im.src = '/api/thumb?path=' + encodeURIComponent(p);
+    return null;
+  }
+
+  function kindOf(p) {                          // 서버 broll_kind 와 같은 규칙
+    const n = p.split(/[\\/]/).pop().toLowerCase();
+    if (!isImg(n)) return 'video';
+    if (n.includes('차트') || n.includes('chart')) return 'chart';
+    if (n.includes('기사') || n.includes('news') || n.includes('article')) return 'article';
+    return 'image';
+  }
+
+  // 이 괄호에서 동시에 보이는 자료들 (줄 순서대로)
+  function previewLayers(b) {
+    if (!SLOTS) return [];
+    const out = [], items = b.items, hist = [];
+    const shown = (o, p) => previewOf(o, p) || p;
+    const BIG = ['video_full', 'chart_center', 'image_center', 'article_center'];
+    // 서버 choose_broll_slot 과 같은 규칙 (길이는 모르니 영상·차트는 작은 자리로 짐작)
+    const autoSlot = kind => {
+      const opts = SLOTS.kind_slots[kind] || SLOTS.kind_slots.image;
+      const [small, big] = kind === 'article' ? [opts[1], opts[0]] : [opts[0], opts[1]];
+      let pick;
+      if (kind === 'video' || kind === 'chart') pick = small;
+      else { const prev = [...hist].reverse().find(h => opts.includes(h)); pick = prev ? (prev === big ? small : big) : opts[0]; }
+      if (hist.length && BIG.includes(hist[hist.length - 1]) && BIG.includes(pick)) pick = small;
+      if (hist.length >= 2 && hist[hist.length - 1] === pick && hist[hist.length - 2] === pick) pick = pick === small ? big : small;
+      return pick;
+    };
+    const slotOf = (o, p) => {
+      const r = (SLOTS.slots[o.place] && o.place !== 'chart_multi') ? [o.place, false] : [autoSlot(kindOf(p)), true];
+      hist.push(r[0]);
+      return r;                                  // 자동은 점선: 길이에 따라 바뀔 수 있음
+    };
+    const multiIdx = items.map((it, k) => it.obj.no != null && it.obj.place === 'chart_multi' ? k : -1).filter(k => k >= 0);
+    const extras = [];
+    items.forEach((it, k) => {
+      const o = it.obj;
+      (o.extras || []).forEach(e => e.files[0] && extras.push(e));
+      if (!o.files.length) return;
+      if (o.no == null && o.place === 'chart_multi' && o.files.length >= 2) {
+        const lay = SLOTS.multi[Math.min(o.files.length, 8)];
+        o.files.forEach((p, j) => out.push({p: shown(o, p), slot: lay[j], lane: j, name: '여러 개', auto: false}));
+      } else if (o.place === 'chart_multi' && multiIdx.length >= 2) {
+        const lay = SLOTS.multi[Math.min(multiIdx.length, 8)];
+        out.push({p: shown(o, o.files[0]), slot: lay[multiIdx.indexOf(k)], lane: k, name: (o.no ?? '') + '', auto: false});
+      } else {
+        const [sn, auto] = slotOf(o, o.files[0]);
+        out.push({p: shown(o, o.files[0]), slot: SLOTS.slots[sn], lane: o.no == null ? 0 : k,
+                  name: o.no != null ? o.no + '' : '', auto});
+      }
+    });
+    const base = out.length ? Math.max(...out.map(x => x.lane)) + 1 : 0;
+    extras.forEach((e, j) => {
+      const [sn, auto] = slotOf(e, e.files[0]);
+      out.push({p: shown(e, e.files[0]), slot: SLOTS.slots[sn], lane: base + j, name: '＋', auto});
+    });
+    return out.sort((a, b) => a.lane - b.lane);
+  }
+
+  const LANE_COLORS = ['#3b82f6', '#22c55e', '#f59e0b', '#a855f7', '#ef4444', '#06b6d4', '#ec4899', '#84cc16'];
+
+  function previewHtml(b, W) {
+    if (!SLOTS) return '';
+    const C = SLOTS.canvas, f = W / C.w, H = Math.round(C.h * f);
+    const boxes = previewLayers(b).map(L => {
+      const sz = mediaSize(L.p) || [16, 9];
+      const r = Math.min(C.w / sz[0], C.h / sz[1]);           // 캡컷 기본 = 화면 안에 맞춤
+      let bw = sz[0] * r, bh = sz[1] * r;
+      let cx = C.w / 2, cy = C.h / 2;
+      if (L.slot.full) { const k = Math.max(C.w / bw, C.h / bh); bw *= k; bh *= k; }
+      else { bw *= L.slot.scale; bh *= L.slot.scale; cx += L.slot.x_px; cy -= L.slot.y_px; }
+      const col = LANE_COLORS[L.lane % LANE_COLORS.length];
+      return `<div style="position:absolute; left:${(cx - bw / 2) * f}px; top:${(cy - bh / 2) * f}px;
+                 width:${bw * f}px; height:${bh * f}px; z-index:${L.lane + 1};
+                 background:url('/api/thumb?path=${encodeURIComponent(L.p)}') center/100% 100% no-repeat;
+                 outline:${W > 150 ? 2 : 1}px ${L.auto ? 'dashed' : 'solid'} ${col};">
+                 <span style="position:absolute; left:0; top:0; background:${col}; color:#000; font-size:${W > 150 ? 11 : 8}px;
+                       padding:0 3px; line-height:1.4;">${escHtml(L.name || '·')}</span></div>`;
+    }).join('');
+    const subY = (C.h / 2 - C.subtitle_y * C.h) * f;                // 자막 자리
+    return `<div style="position:relative; width:${W}px; height:${H}px; background:#1a1a1a; overflow:hidden;
+              border:1px solid #333; border-radius:4px; flex-shrink:0;">
+        ${boxes}
+        <div style="position:absolute; left:8%; right:8%; top:${subY - 7 * f * 10}px; height:${14 * f * 10}px; z-index:99;
+             background:rgba(255,255,255,.18); border-radius:2px; color:#fff; font-size:${W > 150 ? 12 : 7}px;
+             display:flex; align-items:center; justify-content:center;">자막</div>
+      </div>`;
+  }
+
+  function showSlotPop(ev, bi) {
+    let box = document.getElementById('slot-pop');
+    if (!box) {
+      box = document.createElement('div'); box.id = 'slot-pop';
+      box.style.cssText = 'position:fixed; z-index:9999; pointer-events:none; background:#000; padding:6px; border:1px solid var(--accent); border-radius:6px; box-shadow:0 6px 24px rgba(0,0,0,.6);';
+      document.body.appendChild(box);
+    }
+    box.innerHTML = previewHtml(brollModel[bi], 300) +
+      '<div style="font-size:11px; color:var(--muted); padding-top:4px;">실선 = 고른 자리 · 점선 = 자동(길이에 따라 바뀔 수 있음)</div>';
+    box.style.display = 'block';
+    const r = ev.currentTarget.getBoundingClientRect();
+    box.style.left = Math.max(8, r.left - 330) + 'px';
+    box.style.top = Math.max(8, Math.min(r.top - 100, window.innerHeight - 580)) + 'px';
+  }
+  function hideSlotPop() { const b = document.getElementById('slot-pop'); if (b) b.style.display = 'none'; }
 
   // ── 추가 자료: 이 문장에 더 넣은 자료는 위 줄에 쌓인다 ──
   function extrasHtml(o) {
@@ -1434,6 +1594,61 @@
     log(`문장마다 [ ] 만들기: 괄호 ${brollModel.length}개`, 'ok');
   }
 
+  // ── 작업 자동 저장 / 불러오기 (브라우저에 저장 — 새로고침·다시 켜도 그대로) ──
+  const WORK_KEY = 'capcut-work-v1';
+  let saveTimer = null, restoring = false;
+  function packObj(o) {
+    return {no: o.no ?? null, key: o.key ?? null, place: o.place, bg: o.bg, files: o.files,
+            cut: o.cut || {}, extras: (o.extras || []).map(packObj)};
+  }
+  function saveWorkSoon() {
+    if (restoring) return;
+    clearTimeout(saveTimer);
+    saveTimer = setTimeout(() => {
+      try {
+        localStorage.setItem(WORK_KEY, JSON.stringify({
+          at: Date.now(),
+          script: document.getElementById('script-text').value,
+          video: document.getElementById('video-path')?.value || '',
+          nums: [...numState.values()].filter(o => o.files.length || (o.extras || []).length || o.place !== 'auto' || o.bg !== 'none').map(packObj),
+          plain: plainSecs.map(packObj),
+          unmatched,
+        }));
+      } catch (e) {}
+    }, 400);
+  }
+  function unpackObj(d) {
+    const o = reg({no: d.no, key: d.key ?? undefined, place: d.place || 'auto', bg: d.bg || 'none',
+                   files: d.files || [], busy: 0, cut: d.cut || {}});
+    if (o.key === undefined) delete o.key;
+    o.extras = (d.extras || []).map(unpackObj);
+    return o;
+  }
+  function restoreWork() {
+    let d = null;
+    try { d = JSON.parse(localStorage.getItem(WORK_KEY) || 'null'); } catch (e) {}
+    if (!d || !(d.script || '').trim()) return;
+    restoring = true;
+    document.getElementById('script-text').value = d.script;
+    if (d.video) { document.getElementById('video-path').value = d.video; onPathInput(d.video); }
+    (d.nums || []).forEach(x => numState.set(x.no, unpackObj(x)));
+    plainSecs = (d.plain || []).map(unpackObj);
+    unmatched = d.unmatched || [];
+    renderBroll(true);
+    restoring = false;
+    const n = brollModel.reduce((a, b) => a + b.items.filter(i => i.obj.files.length).length, 0);
+    const when = new Date(d.at || Date.now()).toLocaleString();
+    log(`💾 지난 작업을 불러왔어요 (${when} 저장 · 괄호 ${brollModel.length}개 · 자료 ${n}개). 처음부터 하려면 '🗑 새로 시작'`, 'ok');
+  }
+  function resetWork() {
+    if (!confirm('대본과 자료 칸을 모두 지우고 처음부터 할까요?\n(자료 파일 자체는 지워지지 않아요)')) return;
+    try { localStorage.removeItem(WORK_KEY); } catch (e) {}
+    numState.clear(); plainSecs = []; unmatched = [];
+    document.getElementById('script-text').value = '';
+    renderBroll(true);
+    log('새로 시작합니다', 'info');
+  }
+
   function brollPayload() {
     return brollModel.map(b => ({items: b.items.map(i => ({
       place: i.obj.place, bg: i.obj.bg, files: i.obj.files,
@@ -1649,6 +1864,7 @@
   log(`CapCut Agent 준비 완료 (화면 ${UI_VERSION})`, 'ok');
   log('영상 파일 경로를 입력하거나 드래그하세요', 'info');
   log('자료 파일만 넣을 때는 경로를 비워둔 채 📁 파일 여러 개 선택 → 🎬 자료만으로 draft 생성', 'info');
+  restoreWork();     // 지난 작업(대본·자료 칸) 불러오기
 </script>
 </body>
 </html>
