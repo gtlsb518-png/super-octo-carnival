@@ -4088,7 +4088,8 @@ async def process_video(
         items = []
         for k, it in enumerate(br["items"]):
             g = got_items[k] if k < len(got_items) and isinstance(got_items[k], dict) else {}
-            items.append({**it, "place": g.get("place", "auto"),
+            bg = g.get("bg") if g.get("bg") in ("cut", "cut_stroke") else "none"
+            items.append({**it, "place": g.get("place", "auto"), "bg": bg,
                           "files": [f for f in (g.get("files") or []) if f]})
         if any(it["files"] for it in items):
             broll_sections.append({"span": br["span"], "no": i + 1, "items": items})
@@ -4328,6 +4329,46 @@ async def process_video(
                     yield f"data: {json.dumps({'step': 'draft', 'msg': done_msg})}\n\n"
             if bg_vids:
                 yield f"data: {json.dumps({'step': 'draft', 'msg': f'⚠ 영상 {len(bg_vids)}개는 배경제거를 캡컷에서 직접 켜주세요 (영상은 미리 처리하지 않습니다)'})}\n\n"
+
+            # ── 대본 [ ] 자료 중 '배경제거'를 고른 이미지 (흰 테두리는 항목마다 선택) ──
+            b_cut: dict[bool, list[Path]] = {False: [], True: []}
+            for sec in broll_sections:
+                for it in sec["items"]:
+                    if it.get("bg") in ("cut", "cut_stroke"):
+                        for f in it["files"]:
+                            fp = Path(f)
+                            if fp.suffix.lower() in IMAGE_EXTS and fp.exists():
+                                b_cut[it["bg"] == "cut_stroke"].append(fp)
+            n_bcut = len(b_cut[False]) + len(b_cut[True])
+            if n_bcut:
+                yield f"data: {json.dumps({'step': 'draft', 'msg': f'[ ] 자료 배경제거 준비 중... (이미지 {n_bcut}개, 처음 한 번은 모델 176MB 다운로드)'})}\n\n"
+                loop = asyncio.get_event_loop()
+                ok, msg = await loop.run_in_executor(None, ensure_rembg)
+                if not ok:
+                    yield f"data: {json.dumps({'step': 'draft', 'msg': f'⚠ 배경제거 준비 실패: {msg} → 원본 이미지 그대로 넣습니다'})}\n\n"
+                else:
+                    made = 0
+                    for with_stroke, flist in b_cut.items():
+                        if not flist:
+                            continue
+                        cprog: dict = {"done": 0, "total": len(flist)}
+                        ctask = loop.run_in_executor(
+                            None, build_cutouts, flist, CUTOUT_DIR, with_stroke, stroke_size, cprog)
+                        last_c = -1
+                        while not ctask.done():
+                            await asyncio.sleep(1)
+                            dc = cprog.get("done", 0)
+                            if dc != last_c:
+                                last_c = dc
+                                kind = '배경제거+흰 테두리' if with_stroke else '배경제거'
+                                yield f"data: {json.dumps({'step': 'draft', 'msg': f'{kind} {dc}/{len(flist)} ...'})}\n\n"
+                        got = await ctask
+                        cutouts.update(got)
+                        made += len(got)
+                    done_msg = f'[ ] 자료 배경제거 완료 {made}개'
+                    if n_bcut - made:
+                        done_msg += f' / 실패 {n_bcut - made}개는 원본 그대로'
+                    yield f"data: {json.dumps({'step': 'draft', 'msg': done_msg})}\n\n"
 
             if broll_sections:
                 n_f = sum(len(it["files"]) for b in broll_sections for it in b["items"])

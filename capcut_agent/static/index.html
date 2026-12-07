@@ -945,7 +945,7 @@
   }
 
   function numObj(no) {
-    if (!numState.has(no)) numState.set(no, {no, place: 'auto', files: [], busy: 0});
+    if (!numState.has(no)) numState.set(no, {no, place: 'auto', bg: 'none', files: [], busy: 0});
     return numState.get(no);
   }
 
@@ -966,7 +966,7 @@
         if (j < 0 && oldPlain[pi] && !used.has(pi) && !plainKeys.includes(oldPlain[pi].key)) j = pi;
         let o;
         if (j >= 0) { used.add(j); o = oldPlain[j]; o.key = b.content; }
-        else o = {key: b.content, place: 'auto', files: [], busy: 0};
+        else o = {key: b.content, place: 'auto', bg: 'none', files: [], busy: 0};
         plainSecs.push(o); pi++;
         return {obj: o, text: it.text, keyword: it.keyword};
       });
@@ -1004,6 +1004,21 @@
                font-family:var(--mono); font-size:12px; padding:4px 6px; margin-left:4px;">${opts}</select></label>`;
   }
 
+  const IMG_EXTS = ['.jpg', '.jpeg', '.png', '.webp', '.bmp', '.gif', '.heic', '.tif', '.tiff'];
+  const isImg = p => IMG_EXTS.some(e => p.toLowerCase().endsWith(e));
+
+  // 이미지일 때만: 배경 그대로 / 배경제거 / 배경제거 + 흰 테두리
+  function bgSelect(bi, ii, o) {
+    if (!o.files.some(isImg)) return '';
+    const opts = [['none', '배경 그대로'], ['cut', '배경제거'], ['cut_stroke', '배경제거 + 흰 테두리']]
+      .map(([v, l]) => `<option value="${v}" ${o.bg === v ? 'selected' : ''}>${l}</option>`).join('');
+    return `<select onchange="brollBg(${bi}, ${ii}, this.value)"
+      style="background:#000; color:var(--text); border:1px solid var(--border); border-radius:var(--radius);
+             font-family:var(--mono); font-size:12px; padding:4px 6px;">${opts}</select>`;
+  }
+
+  function brollBg(bi, ii, v) { const o = itemAt(bi, ii); if (o) { o.bg = v; drawBroll(); } }
+
   function drawBroll() {
     document.getElementById('broll-all').style.display = brollModel.length ? 'block' : 'none';
     const box = document.getElementById('broll-box');
@@ -1022,6 +1037,7 @@
             ${o.no != null ? `<strong style="color:var(--accent);">${o.no}.</strong>` : ''}
             <span style="flex:1; min-width:120px; color:var(--muted); overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">
               ${many ? `${ii + 1}번째 줄 · ` : ''}${it.keyword ? `자료: <span style="color:#fbbf24;">${escHtml(it.keyword)}</span> · ` : ''}${escHtml(it.text.trim())}</span>
+            ${bgSelect(bi, ii, o)}
             ${placeSelect(bi, ii, o.place)}
           </div>
           ${o.files.map((p, k) => fileRow(p, `brollRemove(${bi},${ii},${k})`)).join('')}
@@ -1195,7 +1211,7 @@
   }
 
   function brollPayload() {
-    return brollModel.map(b => ({items: b.items.map(i => ({place: i.obj.place, files: i.obj.files}))}));
+    return brollModel.map(b => ({items: b.items.map(i => ({place: i.obj.place, bg: i.obj.bg, files: i.obj.files}))}));
   }
 
   // ── 날짜·효과 켜기/끄기 (기본 끄기) ─────────────────────────
