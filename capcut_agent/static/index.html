@@ -458,7 +458,7 @@
            ondrop="this.style.background=''; brollDropAll(event)"
            style="display:none; margin-top:10px; border:1.5px dashed var(--accent); border-radius:var(--radius);
                   padding:14px; text-align:center; font-size:12px; color:var(--accent); cursor:pointer;">
-        📂 자료 파일 전체를 여기로 끌어다 놓기 — 파일 이름 번호(1. 2. 3. …)에 맞는 칸으로 자동으로 들어갑니다
+        📂 자료 파일 전체(또는 폴더)를 여기로 끌어다 놓기 — 파일 이름 번호(1. 2. 3. …)에 맞는 칸으로 자동으로 들어갑니다
       </div>
       <div id="broll-box"></div>
       <div id="broll-unmatched"></div>
@@ -740,6 +740,8 @@
   document.addEventListener('dragover', e => e.preventDefault());
   document.addEventListener('drop', e => {
     e.preventDefault();
+    // 자료 칸이 있으면 어디에 놓든 '전체 넣기'로 처리 (칸 밖에 살짝 빗나가도 들어가게)
+    if (document.getElementById('broll-all')?.style.display === 'block') { brollDropAll(e); return; }
     const f = e.dataTransfer.files[0];
     if (f && f.path) {
       document.getElementById('video-path').value = f.path;
@@ -1014,9 +1016,32 @@
     return out;
   }
 
+  // 파일 이름 앞 번호: '1. xx' '1 xx' '1번 xx' '(1) xx' '[1] xx' '1_xx' '1-xx' '01.xx'
   function fileNo(path) {
-    const m = path.split(/[\\/]/).pop().match(/^\s*(\d{1,3})\s*[.\-_)]/);
+    const m = path.split(/[\\/]/).pop().match(/^\s*[(\[]?\s*(\d{1,3})\s*(?:[.\-_)\]]|번|\s)/);
     return m ? +m[1] : null;
+  }
+
+  // 끌어다 놓은 것에서 파일 꺼내기 — 폴더를 통째로 놓아도 안의 영상·이미지를 다 꺼낸다
+  const MEDIA_RE = /\.(jpe?g|png|webp|bmp|gif|heic|tiff?|mp4|mov|avi|mkv|webm|m4v)$/i;
+  function droppedFiles(ev) {
+    // ※ entry 는 이벤트 안에서 바로 꺼내야 한다 (await 뒤에는 비어 버림)
+    const entries = [...(ev.dataTransfer?.items || [])].map(it => it.webkitGetAsEntry && it.webkitGetAsEntry()).filter(Boolean);
+    const plain = [...(ev.dataTransfer?.files || [])];
+    if (!entries.some(e => e.isDirectory)) return Promise.resolve(plain.filter(f => f.size > 0 && MEDIA_RE.test(f.name)));
+    const out = [];
+    const walk = e => new Promise(res => {
+      if (e.isFile) e.file(f => { if (MEDIA_RE.test(f.name) && f.size > 0) out.push(f); res(); }, () => res());
+      else if (e.isDirectory) {
+        const rd = e.createReader(), all = [];
+        const next = () => rd.readEntries(list => {
+          if (!list.length) Promise.all(all.map(walk)).then(res);
+          else { all.push(...list); next(); }
+        }, () => res());
+        next();
+      } else res();
+    });
+    return Promise.all(entries.map(walk)).then(() => out.sort((a, b) => (fileNo(a.name) ?? 999) - (fileNo(b.name) ?? 999)));
   }
 
   function numObj(no) {
@@ -1133,7 +1158,8 @@
 
   function drawBroll() {
     saveWorkSoon();
-    document.getElementById('broll-all').style.display = brollModel.length ? 'block' : 'none';
+    const scriptHasNums = /(^|\s)\d{1,3}\.\s/.test(document.getElementById('script-text').value);
+    document.getElementById('broll-all').style.display = (brollModel.length || scriptHasNums || unmatched.length) ? 'block' : 'none';
     // 같은 번호가 두 번 나오면 같은 칸을 같이 써서 자료가 두 번 들어간다 → 알려준다
     const seen = {};
     brollModel.forEach(b => b.items.forEach(i => { if (i.obj.no != null) seen[i.obj.no] = (seen[i.obj.no] || 0) + 1; }));
@@ -1379,7 +1405,7 @@
   async function extraDrop(ev, id) {
     ev.preventDefault(); ev.stopPropagation();
     const o = objById.get(id); if (!o) return;
-    const files = [...(ev.dataTransfer?.files || [])];
+    const files = await droppedFiles(ev);
     if (!files.length) return;
     o.extraBusy = (o.extraBusy || 0) + files.length; drawBroll();
     const paths = [];
@@ -1450,7 +1476,7 @@
   async function brollDrop(ev, bi, ii) {
     ev.preventDefault(); ev.stopPropagation();
     const o = itemAt(bi, ii); if (!o) return;
-    const files = [...(ev.dataTransfer?.files || [])];
+    const files = await droppedFiles(ev);
     if (!files.length) return;
     const take = (o.no == null && o.place === 'chart_multi') ? files : files.slice(-1);
     const paths = await uploadFiles(take, o);
@@ -1480,14 +1506,19 @@
     drawBroll();
   }
 
+  const DROP_ALL_TEXT = '📂 자료 파일 전체(또는 폴더)를 여기로 끌어다 놓기 — 파일 이름 번호(1. 2. 3. …)에 맞는 칸으로 자동으로 들어갑니다';
   async function brollDropAll(ev) {
-    ev.preventDefault();
-    const files = [...(ev.dataTransfer?.files || [])];
-    if (!files.length) return;
+    ev.preventDefault(); ev.stopPropagation();           // 화면 전체 '영상 경로' 처리로 넘어가지 않게
+    const files = await droppedFiles(ev);
+    if (!files.length) { log('넣을 수 있는 영상·이미지 파일이 없어요', 'warn'); return; }
     const all = document.getElementById('broll-all');
-    all.textContent = `올리는 중... (${files.length}개)`;
-    const paths = await uploadFiles(files, null);
-    all.textContent = '📂 자료 파일 전체를 여기로 끌어다 놓기 — 파일 이름 번호(1. 2. 3. …)에 맞는 칸으로 자동으로 들어갑니다';
+    const paths = [];
+    for (let k = 0; k < files.length; k++) {
+      all.textContent = `올리는 중... ${k + 1}/${files.length}  (${files[k].name})`;
+      paths.push(...await uploadFiles([files[k]], null));
+    }
+    all.textContent = DROP_ALL_TEXT;
+    if (!brollModel.length) log('⚠ 아직 [ ] 괄호가 없어서 칸이 없어요 — ✂ 문장마다 [ ] 만들기를 누르면 번호대로 자동으로 들어갑니다', 'warn');
     assignByNumber(paths);
   }
 
