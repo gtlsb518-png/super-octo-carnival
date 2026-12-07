@@ -399,6 +399,11 @@ def run_broll_numbers():
         ([i["keyword"] for i in it2] == ["영업이익", "A"], "찾기 표시 말"),
         (brs[2]["items"][0]["no"] is None, "소수점은 번호로 안 봄"),
         (tracks == [], "파일 없으면 아무것도 안 넣음"),
+        # 실제 검색기 대본(사용자 제공): !말! 표시, 괄호 끝 번호
+        (S.parse_broll_script("[첫째, 5. !LG전자! 6. ;냉각기 LG전자;를 체크해.]")[0] == "첫째, LG전자 냉각기 LG전자를 체크해.",
+         "!말! 표시 빼기"),
+        ([i["no"] for i in S.parse_broll_script("[근데 3.] [;삼성이 공장 짓는 데 몇 년이 걸려;.]")[1][0]["items"]] == [3],
+         "괄호 끝 번호도 번호로 봄"),
     ]
     ok = sum(1 for c, _ in checks if c)
     for c, name in checks:

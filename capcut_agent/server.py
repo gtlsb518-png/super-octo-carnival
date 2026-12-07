@@ -2988,9 +2988,10 @@ _BRACKET_RE = re.compile(r"\[([^\[\]]*)\]")
 # 자료 검색기 형식: [1. 오늘 ;삼성전자; 실적이 좋아. 2. ;영업이익;이 9조를 넘었어.]
 #   [ ]      = 자료가 나오는 범위
 #   1. 2.    = 자료 번호 (파일 이름 '1. xxx.png' 와 맞춘다). 번호가 나온 자리부터 괄호 끝까지 나온다
-#   ;말; '말' = 검색기가 쓰는 찾기 표시. 실제로 말하는 문장이라 기호만 지우고 말은 남긴다
-_BROLL_NUM_RE = re.compile(r"(?:^|(?<=\s))(\d{1,3})\.\s+")
-_SEARCH_MARK_RE = re.compile(r";([^;\n]+);|'([^'\n]+)'")
+#   ;말; '말' !말! = 검색기가 쓰는 찾기 표시. 실제로 말하는 문장이라 기호만 지우고 말은 남긴다
+#   (번호는 괄호 맨 끝에 와도 번호로 본다 — '[근데 3.]' 처럼 잘못 잘린 대본도 파일은 맞춘다)
+_BROLL_NUM_RE = re.compile(r"(?:^|(?<=\s))(\d{1,3})\.(?:\s+|$)")
+_SEARCH_MARK_RE = re.compile(r";([^;\n]+);|'([^'\n]+)'|!([^!\s]+)!")
 
 
 def _strip_search_marks(t: str) -> tuple[str, list[str]]:
@@ -2998,7 +2999,7 @@ def _strip_search_marks(t: str) -> tuple[str, list[str]]:
     kws: list[str] = []
 
     def keep(m):
-        w = m.group(1) if m.group(1) is not None else m.group(2)
+        w = next(g for g in m.groups() if g is not None)
         kws.append(w.strip())
         return w
     return _SEARCH_MARK_RE.sub(keep, t), kws
@@ -3060,7 +3061,8 @@ def _norm_chars(s: str) -> str:
 
 
 def locate_script_spans(clean_script: str, spans: list[tuple[int, int]],
-                        chunks: list[dict]) -> list[tuple[int, int] | None]:
+                        chunks: list[dict], precise_start: bool = False
+                        ) -> list[tuple[int, int] | None]:
     """
     대본 구간 → 그 구간을 말하는 자막의 (시작 us, 끝 us).
     대본과 자막 글자를 통째로 맞춰 보고(difflib), 구간 글자가 맞은 자막들 중
@@ -3073,9 +3075,12 @@ def locate_script_spans(clean_script: str, spans: list[tuple[int, int]],
         if n:
             s_chars.append(n)
             s_pos.append(i)
-    c_chars, c_of = [], []
+    c_chars, c_of, c_first, c_len = [], [], [], []
     for ci, c in enumerate(chunks):
-        for ch in _norm_chars(c.get("text", "")):
+        nc = _norm_chars(c.get("text", ""))
+        c_first.append(len(c_chars))
+        c_len.append(len(nc))
+        for ch in nc:
             c_chars.append(ch)
             c_of.append(ci)
     if not s_chars or not c_chars:
@@ -3100,7 +3105,17 @@ def locate_script_spans(clean_script: str, spans: list[tuple[int, int]],
             cur.append(h)
         groups.append(cur)
         best = max(groups, key=len)
-        out.append((chunks[best[0]]["start_us"], chunks[best[-1]]["end_us"]))
+        start = chunks[best[0]]["start_us"]
+        if precise_start:
+            # 자막 한 줄 안에서 이 글자가 몇 번째인지로 시작 시각을 나눠 잡는다
+            # ('셋째, 케이엔솔 | 서버를…' 이 한 자막이면 '서버를'부터)
+            ci = best[0]
+            first = min(match[j] for j, p in enumerate(s_pos)
+                        if sa <= p < sb and match[j] >= 0 and c_of[match[j]] == ci)
+            frac = (first - c_first[ci]) / max(c_len[ci], 1)
+            ch = chunks[ci]
+            start = int(ch["start_us"] + frac * (ch["end_us"] - ch["start_us"]))
+        out.append((start, chunks[best[-1]]["end_us"]))
     return out
 
 
@@ -3645,7 +3660,8 @@ def build_draft(
             for sec, tm in zip(broll_sections, times):
                 its = sec.get("items") or []
                 later = [(it["start"], sec["span"][1]) for it in its[1:]]
-                found = locate_script_spans(script_text, later, sub_chunks) if later and tm else []
+                found = locate_script_spans(script_text, later, sub_chunks, precise_start=True) \
+                    if later and tm else []
                 item_starts.append([tm[0] if tm else None] + [x[0] if x else None for x in found])
             b_mats, broll_tracks, b_logs = build_broll_overlays(
                 broll_sections, times, canvas, final_duration, cutouts, item_starts)
