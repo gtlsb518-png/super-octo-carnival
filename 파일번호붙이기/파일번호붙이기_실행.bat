@@ -8,7 +8,7 @@ python --version >nul 2>&1 && set "PY=python"
 if not defined PY py -3 --version >nul 2>&1 && set "PY=py -3"
 
 if not defined PY (
-  echo [안내] 파이썬이 없습니다. 자동으로 설치합니다... (몇 분 걸릴 수 있음)
+  echo [안내] 파이썬이 없습니다. 자동으로 설치합니다... ^(몇 분 걸릴 수 있음^)
   winget install -e --id Python.Python.3.12 --scope user --accept-package-agreements --accept-source-agreements
   if errorlevel 1 (
     echo.
@@ -23,12 +23,13 @@ if not defined PY (
   exit /b 0
 )
 
-rem ---- 2) 필요한 라이브러리 (없을 때만 설치) ----
-%PY% -c "import tkinterdnd2" >nul 2>&1
+rem ---- 2) 필요한 라이브러리 (없는 것만 설치) ----
+rem   tkinterdnd2 = 끌어다 놓기 / pillow = 그림 미리보기 / pymupdf = PDF 미리보기
+%PY% -c "import tkinterdnd2, PIL, fitz" >nul 2>&1
 if errorlevel 1 (
-  echo [안내] 끌어다 놓기 기능^(tkinterdnd2^) 설치 중...
-  %PY% -m pip install --user --disable-pip-version-check -q tkinterdnd2
-  if errorlevel 1 echo [참고] 설치 실패 - 끌어다 놓기만 안 되고 버튼으로는 정상 사용 가능합니다.
+  echo [안내] 필요한 라이브러리 설치 중... ^(처음 한 번만, 1~2분^)
+  %PY% -m pip install --user --disable-pip-version-check -q tkinterdnd2 pillow pymupdf
+  if errorlevel 1 echo [참고] 일부 설치 실패 - 해당 미리보기/끌어다 놓기만 안 되고 이름 바꾸기는 정상입니다.
 )
 
 rem ---- 3) 실행 ----

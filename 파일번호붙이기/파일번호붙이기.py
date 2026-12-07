@@ -8,7 +8,9 @@
               "01_" 를 쓰면  01_ / 02_ / 03_
               "삼성-1 " 을 쓰면 삼성-1 / 삼성-2 ...   (앞머리 안의 첫 숫자가 증가)
 - 바꾸기 전에 미리보기로 확인, 바꾼 뒤엔 [되돌리기] 가능.
-- 끌어다 놓기용 tkinterdnd2 는 없으면 처음 실행할 때 자동 설치를 시도함.
+- 목록에서 파일을 누르면 오른쪽에 미리보기 (그림·PDF 첫 장·글자 파일).
+  두 번 누르면 기본 프로그램으로 열림.
+- 필요한 라이브러리(tkinterdnd2, pillow, pymupdf)는 없으면 처음 실행할 때 자동 설치를 시도함.
   설치가 안 돼도 [파일 추가] / [폴더 추가] 버튼으로 똑같이 쓸 수 있음.
 """
 import os
@@ -17,29 +19,78 @@ import datetime
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox
 
-def _load_dnd():
-    """끌어다 놓기 라이브러리. 없으면 자동 설치를 한 번 시도하고, 그래도 안 되면 버튼만 사용."""
+def _ensure(pip_name, importer):
+    """라이브러리를 불러온다. 없으면 자동 설치를 한 번 시도하고, 그래도 안 되면 None."""
     try:
-        from tkinterdnd2 import TkinterDnD, DND_FILES
-        return TkinterDnD, DND_FILES
+        return importer()
     except Exception:
         pass
     try:
         import subprocess, sys, importlib, site
         subprocess.run([sys.executable, "-m", "pip", "install", "--user", "-q",
-                        "--disable-pip-version-check", "tkinterdnd2"], timeout=180, check=True)
+                        "--disable-pip-version-check", pip_name], timeout=300, check=True)
         importlib.invalidate_caches()
         user_site = site.getusersitepackages()
         if user_site not in sys.path:
             sys.path.append(user_site)
-        from tkinterdnd2 import TkinterDnD, DND_FILES
-        return TkinterDnD, DND_FILES
+        return importer()
     except Exception:
-        return None, None
+        return None
 
 
-TkinterDnD, DND_FILES = _load_dnd()
+def _imp_dnd():
+    from tkinterdnd2 import TkinterDnD, DND_FILES
+    return TkinterDnD, DND_FILES
+
+
+def _imp_pil():
+    from PIL import Image, ImageTk
+    return Image, ImageTk
+
+
+def _imp_fitz():
+    try:
+        import pymupdf as fitz  # PyMuPDF (PDF 첫 장 미리보기)
+    except ImportError:
+        import fitz  # 예전 버전 PyMuPDF
+    return fitz
+
+
+TkinterDnD, DND_FILES = _ensure("tkinterdnd2", _imp_dnd) or (None, None)
 DND_OK = TkinterDnD is not None
+_pil = _ensure("pillow", _imp_pil)
+Image, ImageTk = _pil if _pil else (None, None)
+fitz = _ensure("pymupdf", _imp_fitz)
+
+IMG_EXT = {".png", ".gif", ".jpg", ".jpeg", ".bmp", ".webp", ".tif", ".tiff", ".ico"}
+TXT_EXT = {".txt", ".csv", ".md", ".log", ".json", ".ini", ".py", ".bat", ".xml",
+           ".html", ".htm", ".css", ".js", ".srt", ".cfg", ".yaml", ".yml"}
+PREVIEW_W, PREVIEW_H = 340, 420
+
+
+def human_size(n):
+    for u in ("B", "KB", "MB", "GB"):
+        if n < 1024 or u == "GB":
+            return f"{n:.0f} {u}" if u == "B" else f"{n:.1f} {u}"
+        n /= 1024
+
+
+def open_path(path, select=False):
+    """기본 프로그램으로 열기 / 탐색기에서 위치 보기."""
+    import subprocess, sys
+    try:
+        if sys.platform.startswith("win"):
+            if select:
+                subprocess.Popen(["explorer", "/select,", os.path.normpath(path)])
+            else:
+                os.startfile(path)
+        elif sys.platform == "darwin":
+            subprocess.Popen(["open", "-R", path] if select else ["open", path])
+        else:
+            subprocess.Popen(["xdg-open", os.path.dirname(path) if select else path])
+    except Exception as ex:
+        messagebox.showerror("오류", f"열 수 없습니다:\n{ex}")
+
 
 NUM_RE = re.compile(r"\d+")
 
@@ -93,7 +144,7 @@ class App:
     def __init__(self, root):
         self.root = root
         root.title("파일 번호 붙이기 (수정한 날짜 순)")
-        root.geometry("900x560")
+        root.geometry("1250x620")
         self.files = []        # 전체 경로 목록
         self.last_undo = []    # [(새 경로, 원래 경로), ...]
 
@@ -123,13 +174,39 @@ class App:
         ttk.Button(btns, text="↩ 되돌리기", command=self.undo).pack(side="right")
         ttk.Button(btns, text="✅ 이름 바꾸기", command=self.apply).pack(side="right", padx=4)
 
+        body = ttk.PanedWindow(root, orient="horizontal")
+        body.pack(fill="both", expand=True, padx=8, pady=8)
+        left = ttk.Frame(body)
+        body.add(left, weight=3)
         cols = ("no", "date", "old", "new")
-        self.tree = ttk.Treeview(root, columns=cols, show="headings", selectmode="extended")
+        self.tree = ttk.Treeview(left, columns=cols, show="headings", selectmode="extended")
         for c, t, w in (("no", "순서", 50), ("date", "수정한 날짜", 150),
                         ("old", "지금 이름", 300), ("new", "바뀔 이름", 340)):
             self.tree.heading(c, text=t)
             self.tree.column(c, width=w, anchor="w")
-        self.tree.pack(fill="both", expand=True, padx=8, pady=8)
+        sb = ttk.Scrollbar(left, orient="vertical", command=self.tree.yview)
+        self.tree.configure(yscrollcommand=sb.set)
+        sb.pack(side="right", fill="y")
+        self.tree.pack(fill="both", expand=True)
+        self.tree.bind("<<TreeviewSelect>>", lambda e: self.show_preview())
+        self.tree.bind("<Double-1>", lambda e: self.open_selected())
+
+        # 오른쪽 미리보기
+        right = ttk.LabelFrame(body, text=" 미리보기 ", padding=6)
+        body.add(right, weight=1)
+        self.pv_info = tk.StringVar(value="목록에서 파일을 누르면 여기에 보입니다.")
+        ttk.Label(right, textvariable=self.pv_info, wraplength=PREVIEW_W,
+                  justify="left").pack(fill="x")
+        pb = ttk.Frame(right)
+        pb.pack(fill="x", pady=4)
+        ttk.Button(pb, text="📂 열기", command=self.open_selected).pack(side="left")
+        ttk.Button(pb, text="🔍 폴더에서 보기",
+                   command=lambda: self.open_selected(select=True)).pack(side="left", padx=4)
+        self.pv_area = ttk.Frame(right, width=PREVIEW_W, height=PREVIEW_H)
+        self.pv_area.pack(fill="both", expand=True)
+        self.pv_img_label = ttk.Label(self.pv_area, anchor="center")
+        self.pv_text = tk.Text(self.pv_area, wrap="word", width=40, height=20)
+        self.pv_photo = None  # 그림이 사라지지 않게 참조 보관
 
         hint = "파일을 이 창에 끌어다 놓거나 [파일 추가]를 누르세요." if DND_OK else \
                "[파일 추가] / [폴더 추가] 로 넣으세요. (끌어다 놓기: pip install tkinterdnd2)"
@@ -188,13 +265,107 @@ class App:
             out.append((f, make_prefix(tpl, i) + base))
         return out
 
-    def refresh(self):
+    def refresh(self, keep=None):
+        keep = list(self.tree.selection()) if keep is None else keep
         self.tree.delete(*self.tree.get_children())
         for i, (f, new) in enumerate(self.plan(), 1):
             dt = datetime.datetime.fromtimestamp(os.path.getmtime(f)).strftime("%Y-%m-%d %H:%M:%S")
             self.tree.insert("", "end", iid=f, values=(i, dt, os.path.basename(f), new))
         if self.files:
             self.status.set(f"{len(self.files)}개 파일. 미리보기 확인 후 [이름 바꾸기]를 누르세요.")
+        keep = [k for k in keep if self.tree.exists(k)]
+        if keep:
+            self.tree.selection_set(keep)
+        else:
+            self.show_preview()
+
+    # ---------- 파일 미리보기 ----------
+    def _selected_file(self):
+        sel = self.tree.selection()
+        return sel[0] if sel else None
+
+    def open_selected(self, select=False):
+        f = self._selected_file()
+        if f and os.path.exists(f):
+            open_path(f, select=select)
+
+    def show_preview(self):
+        f = self._selected_file()
+        self.pv_img_label.pack_forget()
+        self.pv_text.pack_forget()
+        self.pv_photo = None
+        if not f or not os.path.isfile(f):
+            self.pv_info.set("목록에서 파일을 누르면 여기에 보입니다.")
+            return
+        st = os.stat(f)
+        dt = datetime.datetime.fromtimestamp(st.st_mtime).strftime("%Y-%m-%d %H:%M:%S")
+        info = f"{os.path.basename(f)}\n크기: {human_size(st.st_size)}   수정: {dt}"
+        ext = os.path.splitext(f)[1].lower()
+        msg = ""
+        try:
+            if ext in IMG_EXT:
+                msg = self._show_image(f)
+            elif ext == ".pdf":
+                msg = self._show_pdf(f)
+            elif ext in TXT_EXT:
+                self._show_text(f)
+            else:
+                msg = "이 종류는 미리보기가 안 됩니다. [📂 열기] 또는 두 번 누르기로 확인하세요."
+        except Exception as ex:
+            msg = f"미리보기 실패: {ex}"
+        self.pv_info.set(info + ("\n" + msg if msg else ""))
+
+    def _put_photo(self, photo):
+        self.pv_photo = photo
+        self.pv_img_label.configure(image=photo)
+        self.pv_img_label.pack(fill="both", expand=True)
+
+    def _show_image(self, f):
+        if Image is not None:
+            im = Image.open(f)
+            try:
+                im.seek(0)
+            except Exception:
+                pass
+            im = im.convert("RGBA") if im.mode not in ("RGB", "RGBA") else im
+            im.thumbnail((PREVIEW_W, PREVIEW_H))
+            self._put_photo(ImageTk.PhotoImage(im))
+            return ""
+        if os.path.splitext(f)[1].lower() in (".png", ".gif"):
+            ph = tk.PhotoImage(file=f)
+            k = max(1, -(-ph.width() // PREVIEW_W), -(-ph.height() // PREVIEW_H))
+            self._put_photo(ph.subsample(k, k) if k > 1 else ph)
+            return ""
+        return "이 그림은 pillow 가 있어야 보입니다 (자동 설치 실패)."
+
+    def _show_pdf(self, f):
+        if fitz is None:
+            return "PDF 미리보기는 pymupdf 가 있어야 됩니다 (자동 설치 실패)."
+        doc = fitz.open(f)
+        try:
+            n = doc.page_count
+            page = doc[0]
+            zoom = min(PREVIEW_W / page.rect.width, PREVIEW_H / page.rect.height)
+            pix = page.get_pixmap(matrix=fitz.Matrix(zoom, zoom))
+            self._put_photo(tk.PhotoImage(data=pix.tobytes("ppm")))
+        finally:
+            doc.close()
+        return f"PDF 첫 장 ({n}쪽 중)"
+
+    def _show_text(self, f):
+        with open(f, "rb") as fh:
+            raw = fh.read(20000)
+        for enc in ("utf-8-sig", "cp949", "latin-1"):
+            try:
+                txt = raw.decode(enc)
+                break
+            except UnicodeDecodeError:
+                continue
+        self.pv_text.configure(state="normal")
+        self.pv_text.delete("1.0", "end")
+        self.pv_text.insert("1.0", txt)
+        self.pv_text.configure(state="disabled")
+        self.pv_text.pack(fill="both", expand=True)
 
     # ---------- 실제로 바꾸기 ----------
     def apply(self):
@@ -226,8 +397,9 @@ class App:
             return
         self.last_undo = done
         moved = {src: dst for dst, src in done}
+        sel = [moved.get(k, k) for k in self.tree.selection()]
         self.files = [moved.get(f, f) for f in self.files]
-        self.refresh()
+        self.refresh(keep=sel)
         self.status.set(f"✅ {len(done)}개 이름 바꿈. 잘못됐으면 [되돌리기].")
 
     def undo(self):
@@ -240,9 +412,10 @@ class App:
             messagebox.showerror("오류", f"되돌리기 실패:\n{ex}")
             return
         back = {src: dst for dst, src in back.items()}
+        sel = [back.get(k, k) for k in self.tree.selection()]
         self.files = [back.get(f, f) for f in self.files]
         self.last_undo = []
-        self.refresh()
+        self.refresh(keep=sel)
         self.status.set(f"↩ {len(back)}개 원래 이름으로 되돌림.")
 
 
