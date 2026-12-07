@@ -988,8 +988,13 @@
   // 찾기 표시 기호에 따라 '자리' 목록을 줄여서 보여준다. (사용자가 기호별 옵션을 정해 주기로 함)
   // 예) MARK_OPTIONS[';'] = ['article_bottom', 'article_center'];
   // 비어 있는 기호는 전체 목록. 칸마다 '전체 보기'를 켜면 언제든 전체 목록.
+  // 사용자 지정 (2026-12):  '말' 이미지 · !말! 차트 · ;말; 기사 · ?말? 영상
+  const MARK_KIND = {"'": 'image', '!': 'chart', ';': 'article', '?': 'video'};   // 서버 MARK_KIND 와 같게
   const MARK_OPTIONS = {
-    // ';': [...],  "'": [...],  '!': [...],  '?': [...],   ← 사용자 답 받으면 채우기
+    "'": ['image_bottom', 'image_center'],
+    '!': ['chart_bottom', 'chart_center', 'chart_multi'],
+    ';': ['article_center', 'article_bottom'],
+    '?': ['video_bottom', 'video_full'],
   };
 
   // 서버(parse_broll_script)와 같은 규칙
@@ -1297,8 +1302,9 @@
       if (hist.length >= 2 && hist[hist.length - 1] === pick && hist[hist.length - 2] === pick) pick = pick === small ? big : small;
       return pick;
     };
-    const slotOf = (o, p) => {
-      const r = (SLOTS.slots[o.place] && o.place !== 'chart_multi') ? [o.place, false] : [autoSlot(kindOf(p)), true];
+    const slotOf = (o, p, sym) => {
+      const r = (SLOTS.slots[o.place] && o.place !== 'chart_multi') ? [o.place, false]
+        : [autoSlot(MARK_KIND[sym] || kindOf(p)), true];
       hist.push(r[0]);
       return r;                                  // 자동은 점선: 길이에 따라 바뀔 수 있음
     };
@@ -1315,7 +1321,7 @@
         const lay = SLOTS.multi[Math.min(multiIdx.length, 8)];
         out.push({p: shown(o, o.files[0]), slot: lay[multiIdx.indexOf(k)], lane: k, name: (o.no ?? '') + '', auto: false});
       } else {
-        const [sn, auto] = slotOf(o, o.files[0]);
+        const [sn, auto] = slotOf(o, o.files[0], it.sym);
         out.push({p: shown(o, o.files[0]), slot: SLOTS.slots[sn], lane: o.no == null ? 0 : k,
                   name: o.no != null ? o.no + '' : '', auto});
       }

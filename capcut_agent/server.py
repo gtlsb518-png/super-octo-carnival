@@ -3087,6 +3087,19 @@ _SEARCH_MARK_RE = re.compile(
         for c in _MARK_SYMS))
 
 
+# 찾기 표시 기호 → 자료 종류 (사용자 지정 2026-12). '자동'일 때 이 종류의 자리 안에서만 고른다
+MARK_KIND = {"'": "image", "!": "chart", ";": "article", "?": "video"}
+_MARK_SYM_ORDER = [";", "'"] + list(_MARK_SYMS)          # _SEARCH_MARK_RE 그룹 순서
+
+
+def _first_mark_sym(t: str) -> str:
+    m = _SEARCH_MARK_RE.search(t)
+    if not m:
+        return ""
+    gi = next(i for i, g in enumerate(m.groups()) if g is not None)
+    return _MARK_SYM_ORDER[gi]
+
+
 def _strip_search_marks(t: str) -> tuple[str, list[str]]:
     """찾기용 기호(;말; / '말')를 지우고 말만 남긴다. 표시돼 있던 말 목록도 돌려준다."""
     kws: list[str] = []
@@ -3120,7 +3133,8 @@ def parse_broll_script(raw: str) -> tuple[str, list[dict]]:
         if not nums:
             c, kw = _strip_search_marks(content)
             out += c
-            items.append({"no": None, "start": a, "keyword": kw[0] if kw else ""})
+            items.append({"no": None, "start": a, "keyword": kw[0] if kw else "",
+                          "sym": _first_mark_sym(content)})
         else:
             out += _strip_search_marks(content[:nums[0].start()])[0]
             for i, nm in enumerate(nums):
@@ -3128,7 +3142,8 @@ def parse_broll_script(raw: str) -> tuple[str, list[dict]]:
                 st = len(out)
                 c, kw = _strip_search_marks(seg)
                 out += c
-                items.append({"no": int(nm.group(1)), "start": st, "keyword": kw[0] if kw else ""})
+                items.append({"no": int(nm.group(1)), "start": st, "keyword": kw[0] if kw else "",
+                              "sym": _first_mark_sym(seg)})
         brackets.append({"span": (a, len(out)), "items": items})
         pos = m.end()
     out += plain(raw[pos:])
@@ -3362,10 +3377,11 @@ def build_broll_overlays(sections: list[dict], times: list[tuple[int, int] | Non
         seg["volume"] = 0.0        # 말소리 위에 겹치는 자료라 자료 영상 소리는 끈다
         return seg
 
-    def pick_slot(place: str, f: Path, dur: int) -> str:
+    def pick_slot(place: str, f: Path, dur: int, sym: str = "") -> str:
         if place in BROLL_SLOTS and place != "chart_multi":
             return place
-        return choose_broll_slot(broll_kind(f), dur, history)
+        # 찾기 표시 기호로 정한 종류가 있으면 그 종류 자리 안에서 (없으면 파일 이름·확장자로)
+        return choose_broll_slot(MARK_KIND.get(sym) or broll_kind(f), dur, history)
 
     # 시간 순서대로 놓는다 (대본 순서와 실제 말한 순서가 다를 수 있음)
     order = sorted(range(len(sections)),
@@ -3428,7 +3444,7 @@ def build_broll_overlays(sections: list[dict], times: list[tuple[int, int] | Non
                     a = t0 + step * k
                     b = t1 if k == len(files) - 1 else a + step
                     lane = 0
-                    slot_name = pick_slot(place, f, b - a)
+                    slot_name = pick_slot(place, f, b - a, it.get("sym", ""))
                     slot = BROLL_SLOTS[slot_name]
                 seg = make_seg(f, a, b, slot, si)
                 if seg:
@@ -3463,7 +3479,7 @@ def build_broll_overlays(sections: list[dict], times: list[tuple[int, int] | Non
                 lay = chart_multi_layout(len(multi_idx))
                 slot_name, slot = "chart_multi", lay[min(j, len(lay) - 1)]
             else:
-                slot_name = pick_slot(place, f, t1 - a)
+                slot_name = pick_slot(place, f, t1 - a, it.get("sym", ""))
                 slot = BROLL_SLOTS[slot_name]
             seg = make_seg(f, a, t1, slot, si)
             if seg:
