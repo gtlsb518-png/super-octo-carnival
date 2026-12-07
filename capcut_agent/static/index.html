@@ -1302,10 +1302,12 @@
     } catch (e) { log('파일 선택 실패: ' + e.message, 'err'); }
   }
 
-  // 문장마다 [ ] 만들기
-  // - 찾기 표시(;말; '말' !말!) 안에서는 자르지 않는다 (표시가 문장 여러 개에 걸칠 수 있음)
-  // - 자료 번호 '3.' 이나 소수점 '3.7' 은 문장 끝이 아니다
-  // - 이미 [ ]가 있으면: 다 지우고 다시 만들지 물어본다 (잘못 잘린 괄호 고치기)
+  // 문장마다 [ ] 만들기 (사용자 기준: '.' 과 ',' 에서만 자른다 — ? ! 로는 안 자름)
+  // - 점·쉼표 바로 뒤가 띄어쓰기(또는 줄 끝)일 때만 자른다
+  //     → 3.6% · 34,564원 처럼 숫자가 바로 붙은 소수점·천 단위는 안 자름
+  // - '1. ' 처럼 숫자 + 점 + 띄어쓰기는 자료 번호 → 안 자름
+  // - 찾기 표시(;말; ?말? !말! …) 안에서는 자르지 않는다
+  // - 줄바꿈은 그대로 줄바꿈 (줄마다 따로)
   const MARK_RE = new RegExp(MARK_SRC, 'g');
 
   function wrapPlain(seg) {
@@ -1320,13 +1322,12 @@
       cur = '';
     };
     for (let i = 0; i < seg.length; i++) {
-      const c = seg[i], n = seg[i + 1] || '';
+      const c = seg[i], n = seg[i + 1];
       if (c === '\n') { flush(); res += '\n'; continue; }
       cur += c;
-      if (inMark[i] || !'.?!…'.includes(c)) continue;
-      if ('.?!…'.includes(n) && !inMark[i + 1]) continue;           // ?! / ...
-      if (c === '.' && /\d/.test(n)) continue;                         // 3.7% 소수점
-      if (c === '.' && /(^|\s)\d{1,3}\.$/.test(cur)) continue;         // 자료 번호 '3.'
+      if (inMark[i] || (c !== '.' && c !== ',')) continue;
+      if (n !== undefined && !/\s/.test(n)) continue;                  // 3.6 · 34,564 · ... (바로 붙음)
+      if (c === '.' && /(^|\s)\d{1,3}\.$/.test(cur)) continue;         // 자료 번호 '3. '
       flush();
     }
     flush();
