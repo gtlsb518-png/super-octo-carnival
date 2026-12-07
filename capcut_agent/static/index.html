@@ -931,10 +931,17 @@
   let objSeq = 0;
   function reg(o) { o.id = ++objSeq; o.extras = o.extras || []; objById.set(o.id, o); return o; }
 
+  // 찾기 표시 = 같은 특수기호로 말을 양쪽에서 감싼 것 (서버 _SEARCH_MARK_RE 와 같은 규칙)
+  //  ; ' 는 어디서든, 나머지(" ! ? * ~ # @ ^ & | `)는 앞이 처음·띄어쓰기·괄호이고 기호 안쪽이 띄어쓰기가 아닐 때
+  const MARK_SYMS = '"!?*~#@^&|`';
+  const reEsc = c => c.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const MARK_SRC = ";([^;\\n]+);|'([^'\\n]+)'|" + [...MARK_SYMS].map(c =>
+    `(?<![^\\s\\[(])${reEsc(c)}(?=\\S)([^${reEsc(c)}\\n]*?\\S)${reEsc(c)}`).join('|');
+
   function stripMarks(t) {
     const kws = [];
-    const c = t.replace(/;([^;\n]+);|'([^'\n]+)'|!([^!\s]+)!/g, (m, a, b, d) => {
-      const w = a !== undefined ? a : b !== undefined ? b : d; kws.push(w.trim()); return w;
+    const c = t.replace(new RegExp(MARK_SRC, 'g'), (m, ...g) => {
+      const w = g.slice(0, 2 + MARK_SYMS.length).find(x => x !== undefined); kws.push(w.trim()); return w;
     });
     return [c, kws];
   }
@@ -1295,7 +1302,7 @@
   // - 찾기 표시(;말; '말' !말!) 안에서는 자르지 않는다 (표시가 문장 여러 개에 걸칠 수 있음)
   // - 자료 번호 '3.' 이나 소수점 '3.7' 은 문장 끝이 아니다
   // - 이미 [ ]가 있으면: 다 지우고 다시 만들지 물어본다 (잘못 잘린 괄호 고치기)
-  const MARK_RE = /;[^;\n]+;|'[^'\n]+'|![^!\s]+!/g;
+  const MARK_RE = new RegExp(MARK_SRC, 'g');
 
   function wrapPlain(seg) {
     const inMark = new Array(seg.length).fill(false);
