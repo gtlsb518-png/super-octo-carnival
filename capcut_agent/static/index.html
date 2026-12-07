@@ -972,13 +972,23 @@
   const MARK_SRC = ";([^;\\n]+);|'([^'\\n]+)'|" + [...MARK_SYMS].map(c =>
     `(?<![^\\s\\[(])${reEsc(c)}(?=\\S)([^${reEsc(c)}\\n]*?\\S)${reEsc(c)}`).join('|');
 
+  const MARK_SYM_LIST = [';', "'", ...MARK_SYMS];      // MARK_SRC 의 그룹 순서
   function stripMarks(t) {
-    const kws = [];
+    const kws = [], syms = [];
     const c = t.replace(new RegExp(MARK_SRC, 'g'), (m, ...g) => {
-      const w = g.slice(0, 2 + MARK_SYMS.length).find(x => x !== undefined); kws.push(w.trim()); return w;
+      const gi = g.slice(0, MARK_SYM_LIST.length).findIndex(x => x !== undefined);
+      const w = g[gi]; kws.push(w.trim()); syms.push(MARK_SYM_LIST[gi]); return w;
     });
-    return [c, kws];
+    return [c, kws, syms];
   }
+
+  // ── 기호별 추천 자리 ──
+  // 찾기 표시 기호에 따라 '자리' 목록을 줄여서 보여준다. (사용자가 기호별 옵션을 정해 주기로 함)
+  // 예) MARK_OPTIONS[';'] = ['article_bottom', 'article_center'];
+  // 비어 있는 기호는 전체 목록. 칸마다 '전체 보기'를 켜면 언제든 전체 목록.
+  const MARK_OPTIONS = {
+    // ';': [...],  "'": [...],  '!': [...],  '?': [...],   ← 사용자 답 받으면 채우기
+  };
 
   // 서버(parse_broll_script)와 같은 규칙
   function parseScript(raw) {
@@ -989,12 +999,13 @@
       const items = [];
       if (!nums.length) {
         const [c, kw] = stripMarks(content);
-        items.push({no: null, text: c, keyword: kw[0] || ''});
+        items.push({no: null, text: c, keyword: kw[0] || '', sym: stripMarks(content)[2][0] || ''});
       } else {
         nums.forEach((nm, i) => {
           const end = i + 1 < nums.length ? nums[i + 1].index : content.length;
           const [c, kw] = stripMarks(content.slice(nm.index + nm[0].length, end));
-          items.push({no: +nm[1], text: c, keyword: kw[0] || ''});
+          items.push({no: +nm[1], text: c, keyword: kw[0] || '',
+                      sym: stripMarks(content.slice(nm.index + nm[0].length, end))[2][0] || ''});
         });
       }
       const clean = stripMarks(content.replace(/(?:^|(?<=\s))(\d{1,3})\.(?:\s+|$)/g, ''))[0];
@@ -1025,14 +1036,14 @@
     plainSecs = [];
     brollModel = brs.map(b => {
       const items = b.items.map(it => {
-        if (it.no !== null) return {obj: numObj(it.no), text: it.text, keyword: it.keyword};
+        if (it.no !== null) return {obj: numObj(it.no), text: it.text, keyword: it.keyword, sym: it.sym};
         let j = oldPlain.findIndex((o, k) => !used.has(k) && o.key === b.content);
         if (j < 0 && oldPlain[pi] && !used.has(pi) && !plainKeys.includes(oldPlain[pi].key)) j = pi;
         let o;
         if (j >= 0) { used.add(j); o = oldPlain[j]; o.key = b.content; }
         else o = reg({key: b.content, place: 'auto', bg: 'none', files: [], busy: 0});
         plainSecs.push(o); pi++;
-        return {obj: o, text: it.text, keyword: it.keyword};
+        return {obj: o, text: it.text, keyword: it.keyword, sym: it.sym};
       });
       return {clean: b.clean, items};
     });
@@ -1073,8 +1084,10 @@
     </div>`;
   }
 
-  function placeSelect(bi, ii, cur, onch) {
+  function placeSelect(bi, ii, cur, onch, allowed) {
+    // allowed: 기호별 추천 자리 (없으면 전체). 지금 고른 자리는 목록에 없어도 보이게 남긴다
     const opts = BROLL_PLACES.filter(([v]) => !onch || v !== 'chart_multi')
+      .filter(([v]) => !allowed || v === 'auto' || v === cur || allowed.includes(v))
       .map(([v, l]) => `<option value="${v}" ${cur === v ? 'selected' : ''}>${l}</option>`).join('');
     onch = onch || `brollPlace(${bi}, ${ii}, this.value)`;
     return `<label style="color:var(--muted); font-size:12px;">자리
@@ -1144,7 +1157,8 @@
               ${many ? `${ii + 1}번째 줄 · ` : ''}${it.keyword ? `자료: <span style="color:#fbbf24;">${escHtml(it.keyword)}</span> · ` : ''}${escHtml(it.text.trim())}
               ${noText ? `<span style="color:var(--warn);">⚠ 번호 뒤에 문장이 없어요 — 괄호가 번호와 문장 사이에서 잘렸는지 확인 (✂ 버튼으로 다시 만들기)</span>` : ''}</span>
             ${bgSelect(bi, ii, o)}
-            ${placeSelect(bi, ii, o.place)}
+            ${placeSelect(bi, ii, o.place, null, (!o.showAll && MARK_OPTIONS[it.sym]) || null)}
+            ${optToggle(bi, ii, o, it.sym)}
           </div>
           ${o.files.map((p, k) => fileRow(p, `brollRemove(${bi},${ii},${k})`, o)).join('')}
           ${hint ? `<div onclick="brollPick(${bi},${ii})"
@@ -1191,6 +1205,21 @@
   }
 
   function itemAt(bi, ii) { return brollModel[bi]?.items[ii]?.obj; }
+
+  // 칸마다: 옵션 추천만 / 전체 보기 (라디오)
+  function optToggle(bi, ii, o, sym) {
+    const has = !!MARK_OPTIONS[sym];
+    const nm = `opt-${o.id}`;
+    const tip = has ? `기호 ${sym} 추천 자리만` : (sym ? `기호 ${sym}: 아직 정한 옵션 없음 → 전체` : '찾기 표시 없음 → 전체');
+    return `<span style="display:inline-flex; gap:6px; align-items:center; font-size:11px; color:var(--muted);" title="${escHtml(tip)}">
+      옵션
+      <label style="display:inline-flex; gap:3px; align-items:center; cursor:pointer;">
+        <input type="radio" name="${nm}" ${!o.showAll ? 'checked' : ''} onchange="setShowAll(${o.id}, false)" style="accent-color:var(--accent);" />추천만</label>
+      <label style="display:inline-flex; gap:3px; align-items:center; cursor:pointer;">
+        <input type="radio" name="${nm}" ${o.showAll ? 'checked' : ''} onchange="setShowAll(${o.id}, true)" style="accent-color:var(--accent);" />전체</label>
+    </span>`;
+  }
+  function setShowAll(id, v) { const o = objById.get(id); if (o) { o.showAll = v; drawBroll(); } }
 
   // ── 자리 미리보기: 캡컷과 같은 수치로 9:16 화면에 자료 위치·크기를 그린다 ──
   let SLOTS = null;
@@ -1598,7 +1627,7 @@
   const WORK_KEY = 'capcut-work-v1';
   let saveTimer = null, restoring = false;
   function packObj(o) {
-    return {no: o.no ?? null, key: o.key ?? null, place: o.place, bg: o.bg, files: o.files,
+    return {no: o.no ?? null, key: o.key ?? null, place: o.place, bg: o.bg, files: o.files, showAll: !!o.showAll,
             cut: o.cut || {}, extras: (o.extras || []).map(packObj)};
   }
   function saveWorkSoon() {
@@ -1619,7 +1648,7 @@
   }
   function unpackObj(d) {
     const o = reg({no: d.no, key: d.key ?? undefined, place: d.place || 'auto', bg: d.bg || 'none',
-                   files: d.files || [], busy: 0, cut: d.cut || {}});
+                   files: d.files || [], busy: 0, cut: d.cut || {}, showAll: !!d.showAll});
     if (o.key === undefined) delete o.key;
     o.extras = (d.extras || []).map(unpackObj);
     return o;
