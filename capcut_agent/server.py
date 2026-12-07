@@ -224,6 +224,15 @@ def file_hash(path: Path) -> str:
             h.update(chunk)
     return h.hexdigest()[:16]
 
+def file_hash_full(path: Path) -> str:
+    """파일 전체 sha256 (올린 자료가 이미 있는 파일과 같은지 비교용)."""
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
 def sec_to_us(sec: float) -> int:
     return int(sec * 1_000_000)
 
@@ -3040,11 +3049,15 @@ def parse_broll_script(raw: str) -> tuple[str, list[dict]]:
     괄호: {"span": (시작, 끝), "items": [{"no": 번호|None, "start": 시작 글자, "keyword": 말}]}
     글자 위치는 모두 '뺀 대본' 기준. 번호 없는 괄호는 항목 하나(no=None).
     """
+    def plain(t: str) -> str:
+        # 괄호 밖: 찾기 표시 + 자료 번호(1.)도 뺀다 — 안 빼면 대본 맞춤에서 '잠깐, 1' 처럼 자막에 들어감
+        return _strip_search_marks(_BROLL_NUM_RE.sub("", t))[0]
+
     out = ""
     brackets: list[dict] = []
     pos = 0
     for m in _BRACKET_RE.finditer(raw):
-        out += _strip_search_marks(raw[pos:m.start()])[0]
+        out += plain(raw[pos:m.start()])
         content = m.group(1)
         a = len(out)
         nums = list(_BROLL_NUM_RE.finditer(content))
@@ -3063,7 +3076,7 @@ def parse_broll_script(raw: str) -> tuple[str, list[dict]]:
                 items.append({"no": int(nm.group(1)), "start": st, "keyword": kw[0] if kw else ""})
         brackets.append({"span": (a, len(out)), "items": items})
         pos = m.end()
-    out += _strip_search_marks(raw[pos:])[0]
+    out += plain(raw[pos:])
     return out, brackets
 
 
@@ -3334,8 +3347,7 @@ def build_broll_overlays(sections: list[dict], times: list[tuple[int, int] | Non
             it = items[0]
             si = f"{bno}번 괄호"
             files = [f for f in (usable(x, si) for x in it.get("files") or []) if f]
-            if not files:
-                continue
+            # 본 자료 칸이 비어 있어도 '추가 자료'는 넣는다 (그때는 맨 아래 줄부터)
             place = it.get("place") or "auto"
             multi = place == "chart_multi" and len(files) >= 2
             if multi and len(files) > CHART_MULTI_MAX:
@@ -4591,23 +4603,31 @@ async def upload_material(request: Request, name: str):
     대본 [ ] 구간 칸에 끌어다 놓은 파일 저장.
     브라우저는 파일 '경로'를 알려주지 않아서 내용을 받아 materials 폴더에 저장하고,
     그 경로를 돌려준다 (캡컷 draft는 이 경로의 파일을 쓴다 → 폴더를 지우면 안 됨).
-    같은 이름·같은 크기 파일이 이미 있으면 그대로 쓴다.
+    같은 이름 파일이 있으면 내용까지 같을 때만 그대로 쓰고, 다르면 '이름_1' 처럼 새로 저장한다.
     """
     safe = Path(name).name.strip() or "material"
     MATERIAL_DIR.mkdir(parents=True, exist_ok=True)
-    size = int(request.headers.get("content-length") or 0)
-    dest = MATERIAL_DIR / safe
-    if dest.exists() and size and dest.stat().st_size == size:
-        return JSONResponse({"path": str(dest)})
-    n = 1
-    while dest.exists():
-        dest = MATERIAL_DIR / f"{Path(safe).stem}_{n}{Path(safe).suffix}"
-        n += 1
-    tmp = dest.with_name(dest.name + ".part")
+    # 일단 임시 파일로 받으면서 내용 해시를 잰다
+    tmp = MATERIAL_DIR / f".upload_{uuid.uuid4().hex}.part"
+    h = hashlib.sha256()
     with open(tmp, "wb") as fh:
         async for chunk in request.stream():
             fh.write(chunk)
-    tmp.replace(dest)
+            h.update(chunk)
+    digest = h.hexdigest()
+    # 같은 이름 파일이 이미 있으면: 내용까지 같을 때만 그대로 쓰고, 다르면 새 이름으로 저장
+    # (검색기는 영상마다 '1. xxx' 로 이름을 붙여서, 이름·크기만 보면 다른 영상 자료가 섞일 수 있음)
+    stem, suf = Path(safe).stem, Path(safe).suffix
+    n = 0
+    while True:
+        dest = MATERIAL_DIR / (safe if n == 0 else f"{stem}_{n}{suf}")
+        if not dest.exists():
+            tmp.replace(dest)
+            break
+        if dest.stat().st_size == tmp.stat().st_size and file_hash_full(dest) == digest:
+            tmp.unlink(missing_ok=True)
+            break
+        n += 1
     return JSONResponse({"path": str(dest)})
 
 

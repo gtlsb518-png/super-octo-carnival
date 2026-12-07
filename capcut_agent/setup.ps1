@@ -48,8 +48,15 @@ try {
 
     # 2) Python packages (core; subtitles are optional) ------------------
     # already installed -> skip (no internet needed to start the program every time)
-    & $py -c "import fastapi, uvicorn, multipart" 2>$null
-    if ($LASTEXITCODE -eq 0) {
+    # NOTE: with ErrorActionPreference=Stop, Windows PowerShell 5.1 turns a native
+    # command's stderr (the ImportError on a fresh PC) into a terminating error.
+    # Relax it only around this check.
+    $prevEap = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
+    & $py -c "import fastapi, uvicorn" 2>$null
+    $havePkgs = ($LASTEXITCODE -eq 0)
+    $ErrorActionPreference = $prevEap
+    if ($havePkgs) {
         Write-Host "[2/4] packages already installed - skip"
     } else {
         Write-Host "[2/4] installing packages (fastapi / uvicorn) ..."

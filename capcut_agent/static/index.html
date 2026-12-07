@@ -1086,6 +1086,9 @@
 
   function drawBroll() {
     document.getElementById('broll-all').style.display = brollModel.length ? 'block' : 'none';
+    // 같은 번호가 두 번 나오면 같은 칸을 같이 써서 자료가 두 번 들어간다 → 알려준다
+    const seen = {};
+    brollModel.forEach(b => b.items.forEach(i => { if (i.obj.no != null) seen[i.obj.no] = (seen[i.obj.no] || 0) + 1; }));
     const box = document.getElementById('broll-box');
     box.innerHTML = brollModel.map((b, bi) => {
       const nums = b.items.map(i => i.obj.no).filter(n => n != null);
@@ -1101,6 +1104,7 @@
         return `<div style="margin-top:8px; ${many ? 'padding-left:10px; border-left:2px solid ' + (ii ? '#065f46' : '#1e3a8a') + ';' : ''}">
           <div style="display:flex; gap:10px; align-items:center; flex-wrap:wrap; font-size:12px;">
             ${o.no != null ? `<strong style="color:var(--accent);">${o.no}.</strong>` : ''}
+            ${o.no != null && seen[o.no] > 1 ? `<span style="color:var(--danger);">⚠ ${o.no}번이 대본에 ${seen[o.no]}번 나와요 — 번호를 고쳐주세요</span>` : ''}
             <span style="flex:1; min-width:120px; color:var(--muted); overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">
               ${many ? `${ii + 1}번째 줄 · ` : ''}${it.keyword ? `자료: <span style="color:#fbbf24;">${escHtml(it.keyword)}</span> · ` : ''}${escHtml(it.text.trim())}
               ${noText ? `<span style="color:var(--warn);">⚠ 번호 뒤에 문장이 없어요 — 괄호가 번호와 문장 사이에서 잘렸는지 확인 (✂ 버튼으로 다시 만들기)</span>` : ''}</span>
