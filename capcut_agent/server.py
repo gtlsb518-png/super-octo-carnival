@@ -2959,17 +2959,62 @@ BROLL_LONG_US = 3_000_000      # 이보다 긴 구간이면 크게(전체화면�
 _BRACKET_RE = re.compile(r"\[([^\[\]]*)\]")
 
 
-def split_broll_script(raw: str) -> tuple[str, list[tuple[int, int]]]:
-    """대본에서 [ ]를 빼고, 감싼 부분이 (괄호를 뺀) 대본의 몇 번째 글자부터 몇 번째까지인지 돌려준다."""
-    out, spans, pos = [], [], 0
+# 자료 검색기 형식: [1. 오늘 ;삼성전자; 실적이 좋아. 2. ;영업이익;이 9조를 넘었어.]
+#   [ ]      = 자료가 나오는 범위
+#   1. 2.    = 자료 번호 (파일 이름 '1. xxx.png' 와 맞춘다). 번호가 나온 자리부터 괄호 끝까지 나온다
+#   ;말; '말' = 검색기가 쓰는 찾기 표시. 실제로 말하는 문장이라 기호만 지우고 말은 남긴다
+_BROLL_NUM_RE = re.compile(r"(?:^|(?<=\s))(\d{1,3})\.\s+")
+_SEARCH_MARK_RE = re.compile(r";([^;\n]+);|'([^'\n]+)'")
+
+
+def _strip_search_marks(t: str) -> tuple[str, list[str]]:
+    """찾기용 기호(;말; / '말')를 지우고 말만 남긴다. 표시돼 있던 말 목록도 돌려준다."""
+    kws: list[str] = []
+
+    def keep(m):
+        w = m.group(1) if m.group(1) is not None else m.group(2)
+        kws.append(w.strip())
+        return w
+    return _SEARCH_MARK_RE.sub(keep, t), kws
+
+
+def parse_broll_script(raw: str) -> tuple[str, list[dict]]:
+    """
+    대본 → (괄호·번호·찾기 기호를 뺀 대본, 괄호 목록)
+    괄호: {"span": (시작, 끝), "items": [{"no": 번호|None, "start": 시작 글자, "keyword": 말}]}
+    글자 위치는 모두 '뺀 대본' 기준. 번호 없는 괄호는 항목 하나(no=None).
+    """
+    out = ""
+    brackets: list[dict] = []
+    pos = 0
     for m in _BRACKET_RE.finditer(raw):
-        out.append(raw[pos:m.start()])
-        a = sum(len(x) for x in out)
-        out.append(m.group(1))
-        spans.append((a, a + len(m.group(1))))
+        out += _strip_search_marks(raw[pos:m.start()])[0]
+        content = m.group(1)
+        a = len(out)
+        nums = list(_BROLL_NUM_RE.finditer(content))
+        items: list[dict] = []
+        if not nums:
+            c, kw = _strip_search_marks(content)
+            out += c
+            items.append({"no": None, "start": a, "keyword": kw[0] if kw else ""})
+        else:
+            out += _strip_search_marks(content[:nums[0].start()])[0]
+            for i, nm in enumerate(nums):
+                seg = content[nm.end(): nums[i + 1].start() if i + 1 < len(nums) else len(content)]
+                st = len(out)
+                c, kw = _strip_search_marks(seg)
+                out += c
+                items.append({"no": int(nm.group(1)), "start": st, "keyword": kw[0] if kw else ""})
+        brackets.append({"span": (a, len(out)), "items": items})
         pos = m.end()
-    out.append(raw[pos:])
-    return "".join(out), spans
+    out += _strip_search_marks(raw[pos:])[0]
+    return out, brackets
+
+
+def split_broll_script(raw: str) -> tuple[str, list[tuple[int, int]]]:
+    """대본에서 [ ]·번호·찾기 기호를 빼고, 괄호 범위(뺀 대본 기준 글자 위치)만 돌려준다."""
+    clean, brackets = parse_broll_script(raw)
+    return clean, [b["span"] for b in brackets]
 
 
 def broll_kind(path: Path) -> str:
@@ -3111,12 +3156,18 @@ def _readable_media(path: Path) -> bool:
 
 def build_broll_overlays(sections: list[dict], times: list[tuple[int, int] | None],
                          canvas: dict, final_duration: int,
-                         cutouts: dict[str, str] | None = None
+                         cutouts: dict[str, str] | None = None,
+                         item_starts: list[list[int | None]] | None = None
                          ) -> tuple[list[dict], list[list[dict]], list[str]]:
     """
-    sections: [{"place": "auto"|슬롯이름, "files": [경로…]}]  (대본 [ ] 순서)
-    times:    locate_script_spans 결과 (구간마다 시작·끝 us 또는 None)
+    sections: 대본 [ ] 순서. {"no": 칸 번호, "items": [{"no", "keyword", "place", "files"}]}
+              (예전 형식 {"place", "files"} 도 항목 하나로 받는다)
+    times:    괄호마다 (시작 us, 끝 us) 또는 None
+    item_starts: 괄호 안 번호마다 그 번호가 나오는 시각 (첫 번호는 괄호 시작)
     반환: (material 목록, 겹침 트랙별 세그먼트 목록, 로그 줄)
+
+    한 괄호에 번호가 여러 개면 번호 순서대로 위 줄(트랙)에 쌓는다.
+    번호가 나온 자리부터 괄호 끝까지 나온다 (사용자 요청: "위에 라인 하나 더 생기고 위에다 넣으면 돼").
     """
     cutouts = cutouts or {}
     materials: list[dict] = []
@@ -3134,81 +3185,126 @@ def build_broll_overlays(sections: list[dict], times: list[tuple[int, int] | Non
         tracks[k].append(seg)
         track_end[k] = seg["target_timerange"]["start"] + seg["target_timerange"]["duration"]
 
+    def usable(f: str, si) -> Path | None:
+        if not f:
+            return None
+        if not Path(f).exists():
+            logs.append(f"⚠ {si}: 파일이 없어서 뺐습니다 — {f}")
+            return None
+        return Path(f)
+
+    def make_seg(f: Path, a: int, b: int, slot: dict, si) -> dict | None:
+        src_file = Path(cutouts[str(f)]) if str(f) in cutouts else f
+        if not _readable_media(src_file):
+            logs.append(f"⚠ {si}: 열 수 없는 파일이라 뺐습니다 — {f.name}")
+            return None
+        w, h, dsec, is_img = get_media_info(src_file)
+        dur = b - a
+        if not is_img:
+            if not dsec:
+                logs.append(f"⚠ {si}: 영상 길이를 읽지 못해 뺐습니다 — {f.name}")
+                return None
+            dur = min(dur, sec_to_us(dsec))            # 영상이 구간보다 짧으면 영상 길이까지만
+        if dur < 100_000:
+            logs.append(f"⚠ {si}: 나오는 시간이 너무 짧아 뺐습니다 — {f.name}")
+            return None
+        mat_id = str(uuid.uuid4()).upper()
+        src_dur_us = IMAGE_SOURCE_DUR_US if is_img else sec_to_us(dsec)
+        materials.append(_media_material_dict(mat_id, src_file, w, h, src_dur_us, is_img))
+        seg = _media_segment_dict(str(uuid.uuid4()).upper(), mat_id, 0, dur, a, is_img,
+                                  place=_slot_place(slot, w, h, canvas))
+        seg["volume"] = 0.0        # 말소리 위에 겹치는 자료라 자료 영상 소리는 끈다
+        return seg
+
+    def pick_slot(place: str, f: Path, dur: int) -> str:
+        if place in BROLL_SLOTS and place != "chart_multi":
+            return place
+        return choose_broll_slot(broll_kind(f), dur, history)
+
     # 시간 순서대로 놓는다 (대본 순서와 실제 말한 순서가 다를 수 있음)
     order = sorted(range(len(sections)),
                    key=lambda i: times[i][0] if i < len(times) and times[i] else 1 << 62)
     for idx in order:
         sec, tm = sections[idx], (times[idx] if idx < len(times) else None)
-        si = sec.get("no", idx + 1)                  # 화면에 보이는 칸 번호
-        files = []
-        for f in (sec.get("files") or []):
-            if not f:
-                continue
-            if not Path(f).exists():
-                logs.append(f"⚠ {si}번 구간: 파일이 없어서 뺐습니다 — {f}")
-                continue
-            files.append(Path(f))
-        if not files:
+        items = sec.get("items") or [{"no": None, "place": sec.get("place", "auto"),
+                                      "files": sec.get("files") or []}]
+        starts = (item_starts[idx] if item_starts and idx < len(item_starts) else None) or []
+        bno = sec.get("no", idx + 1)
+        if not any(it.get("files") for it in items):
             continue
         if tm is None:
-            logs.append(f"⚠ {si}번 구간: 자막에서 대본 위치를 못 찾아 자료를 넣지 않았습니다")
+            logs.append(f"⚠ {bno}번 괄호: 자막에서 대본 위치를 못 찾아 자료를 넣지 않았습니다")
             continue
         t0, t1 = tm
-        t0 = max(t0, max(track_end) if track_end else 0)        # 앞 자료와 겹치지 않게
+        t0 = max(t0, max(track_end) if track_end else 0)        # 앞 괄호 자료와 겹치지 않게
         t1 = min(t1, final_duration)
         if t1 - t0 < 100_000:
-            logs.append(f"⚠ {si}번 구간: 자막 길이가 너무 짧아 건너뜁니다")
+            logs.append(f"⚠ {bno}번 괄호: 자막 길이가 너무 짧아 건너뜁니다")
             continue
-        place = sec.get("place") or "auto"
-        multi = place == "chart_multi"
-        if multi and len(files) > CHART_MULTI_MAX:
-            logs.append(f"⚠ {si}번 구간: 차트 여러 개는 {CHART_MULTI_MAX}개까지 — 나머지는 뺐습니다")
-            files = files[:CHART_MULTI_MAX]
-        # 여러 개가 아니면 구간을 파일 수로 나눠 차례로 보여준다
-        if multi and len(files) >= 2:
-            parts = [(t0, t1, f, k) for k, f in enumerate(files)]
-        else:
-            step = (t1 - t0) // len(files)
-            parts = [(t0 + step * k, t1 if k == len(files) - 1 else t0 + step * (k + 1), f, 0)
-                     for k, f in enumerate(files)]
-        names = []
-        for a, b, f, k in parts:
-            src_file = Path(cutouts[str(f)]) if str(f) in cutouts else f
-            if not _readable_media(src_file):
-                logs.append(f"⚠ {si}번 구간: 열 수 없는 파일이라 뺐습니다 — {f.name}")
+
+        # ── 번호 없는 괄호: 예전처럼 (차트 여러 개면 나란히, 아니면 나눠서 차례로) ──
+        if len(items) == 1 and items[0].get("no") is None:
+            it = items[0]
+            si = f"{bno}번 괄호"
+            files = [f for f in (usable(x, si) for x in it.get("files") or []) if f]
+            if not files:
                 continue
-            w, h, dsec, is_img = get_media_info(src_file)
-            dur = b - a
-            if not is_img:
-                if not dsec:
-                    logs.append(f"⚠ {si}번 구간: 영상 길이를 읽지 못해 뺐습니다 — {f.name}")
-                    continue
-                dur = min(dur, sec_to_us(dsec))            # 영상이 구간보다 짧으면 영상 길이까지만
-            if dur < 100_000:
+            place = it.get("place") or "auto"
+            multi = place == "chart_multi" and len(files) >= 2
+            if multi and len(files) > CHART_MULTI_MAX:
+                logs.append(f"⚠ {si}: 차트 여러 개는 {CHART_MULTI_MAX}개까지 — 나머지는 뺐습니다")
+                files = files[:CHART_MULTI_MAX]
+            names, slot_name = [], ""
+            for k, f in enumerate(files):
+                if multi:
+                    a, b, lane = t0, t1, k
+                    slot_name = "chart_multi"
+                    slot = CHART_MULTI_SLOTS.get(len(files), CHART_MULTI_SLOTS[CHART_MULTI_MAX])[k]
+                else:
+                    step = (t1 - t0) // len(files)
+                    a = t0 + step * k
+                    b = t1 if k == len(files) - 1 else a + step
+                    lane = 0
+                    slot_name = pick_slot(place, f, b - a)
+                    slot = BROLL_SLOTS[slot_name]
+                seg = make_seg(f, a, b, slot, si)
+                if seg:
+                    put(lane, seg)
+                    if not multi:
+                        history.append(slot_name)
+                    names.append(f.name)
+            if names:
+                if multi:
+                    history.append(slot_name)
+                logs.append(f"{si} {t0 / 1e6:.1f}~{t1 / 1e6:.1f}초 · "
+                            f"{BROLL_SLOTS[slot_name]['label']} · {', '.join(names)}")
+            continue
+
+        # ── 번호 있는 괄호: 번호마다 한 줄씩 위로 쌓는다 ──
+        multi_idx = [k for k, it in enumerate(items) if it.get("place") == "chart_multi"]
+        for k, it in enumerate(items):
+            si = f"{it['no']}번" if it.get("no") is not None else f"{bno}번 괄호"
+            files = [f for f in (usable(x, si) for x in it.get("files") or []) if f]
+            if not files:
                 continue
-            kind = broll_kind(f)
-            if multi and len(files) >= 2:
-                slot_name = "chart_multi"
-                slot = CHART_MULTI_SLOTS.get(len(files), CHART_MULTI_SLOTS[CHART_MULTI_MAX])[k]
+            f = files[0]                                 # 번호마다 자료 하나
+            a = t0 if k == 0 else max(t0, min(starts[k] if k < len(starts) and starts[k]
+                                              is not None else t0, t1 - 100_000))
+            place = it.get("place") or "auto"
+            if place == "chart_multi" and len(multi_idx) >= 2:
+                j = multi_idx.index(k)
+                lay = CHART_MULTI_SLOTS.get(min(len(multi_idx), CHART_MULTI_MAX),
+                                            CHART_MULTI_SLOTS[CHART_MULTI_MAX])
+                slot_name, slot = "chart_multi", lay[min(j, len(lay) - 1)]
             else:
-                slot_name = place if place in BROLL_SLOTS and place != "chart_multi" \
-                    else choose_broll_slot(kind, dur, history)
+                slot_name = pick_slot(place, f, t1 - a)
                 slot = BROLL_SLOTS[slot_name]
-            mat_id = str(uuid.uuid4()).upper()
-            src_dur_us = IMAGE_SOURCE_DUR_US if is_img else sec_to_us(dsec)
-            materials.append(_media_material_dict(mat_id, src_file, w, h, src_dur_us, is_img))
-            seg = _media_segment_dict(str(uuid.uuid4()).upper(), mat_id, 0, dur, a, is_img,
-                                      place=_slot_place(slot, w, h, canvas))
-            seg["volume"] = 0.0        # 말소리 위에 겹치는 자료라 자료 영상 소리는 끈다
-            put(k, seg)
-            if not multi:
+            seg = make_seg(f, a, t1, slot, si)
+            if seg:
+                put(k, seg)
                 history.append(slot_name)
-            names.append(f.name)
-        if names:
-            if multi:
-                history.append(slot_name)
-            logs.append(f"{si}번 구간 {t0 / 1e6:.1f}~{t1 / 1e6:.1f}초 · "
-                        f"{BROLL_SLOTS[slot_name]['label']} · {', '.join(names)}")
+                logs.append(f"{si} {a / 1e6:.1f}~{t1 / 1e6:.1f}초 · {k + 1}번째 줄 · "
+                            f"{BROLL_SLOTS[slot_name]['label']} · {f.name}")
     return materials, tracks, logs
 
 
@@ -3383,8 +3479,10 @@ def build_draft(
 ) -> Path:
     """
     keep_override: 처리 중에 확정한 컷 클립(같은 말 반복 자르기까지 반영). 있으면 그대로 쓴다.
-    broll_sections: 대본 [ ] 구간마다 {"span": (a, b), "place": ..., "files": [...]}
-                   그 구간 자막이 나오는 동안 자료를 영상 위에 겹쳐 넣는다.
+    broll_sections: 대본 [ ] 괄호마다 {"span": (a, b), "no": 칸 번호,
+                     "items": [{"no", "start", "keyword", "place", "files"}]}
+                   그 괄호 자막이 나오는 컷 클립 동안 자료를 영상 위에 겹쳐 넣는다.
+                   괄호 안 번호가 여러 개면 번호마다 위 줄에 쌓는다.
     subtitles:     Whisper 원본 인식 결과 (원본 영상 타임스탬프 + 단어별 시각 기준).
                    발화가 있는 모든 영상 클립 위에 자막 클립을 텍스트 트랙으로 삽입한다.
     ratio:         "9:16" (숏츠 1080x1920, 기본) 또는 "16:9" (가로 1920x1080)
@@ -3517,11 +3615,19 @@ def build_draft(
             times = locate_script_spans(script_text, [tuple(s["span"]) for s in broll_sections],
                                         sub_chunks)
             times = expand_to_clips(times, keep_ranges)
+            # 괄호 안 두 번째 번호부터: 그 번호가 나오는 자막 시각
+            item_starts: list[list[int | None]] = []
+            for sec, tm in zip(broll_sections, times):
+                its = sec.get("items") or []
+                later = [(it["start"], sec["span"][1]) for it in its[1:]]
+                found = locate_script_spans(script_text, later, sub_chunks) if later and tm else []
+                item_starts.append([tm[0] if tm else None] + [x[0] if x else None for x in found])
             b_mats, broll_tracks, b_logs = build_broll_overlays(
-                broll_sections, times, canvas, final_duration, cutouts)
+                broll_sections, times, canvas, final_duration, cutouts, item_starts)
             extra_materials.extend(b_mats)
             for sec in broll_sections:
-                broll_files.extend(Path(f) for f in (sec.get("files") or []) if f)
+                for it in sec.get("items") or [sec]:
+                    broll_files.extend(Path(f) for f in (it.get("files") or []) if f)
             if broll_log is not None:
                 broll_log.extend(b_logs)
 
@@ -3947,13 +4053,20 @@ async def process_video(
         script_text = ""
 
     # 대본의 [ ]는 자료 넣을 구간 표시 → 괄호는 빼고 대본으로 쓴다 (자막에 괄호가 나오지 않게)
-    script_text, broll_spans = split_broll_script(script_text)
-    broll_sections = [
-        {"span": sp, "no": i + 1, "place": (broll_in[i] or {}).get("place", "auto"),
-         "files": [f for f in ((broll_in[i] or {}).get("files") or []) if f]}
-        for i, sp in enumerate(broll_spans) if i < len(broll_in)
-    ]
-    broll_sections = [b for b in broll_sections if b["files"]]
+    # 대본의 [ ]·번호·찾기 기호(;말;)는 자료 표시 → 빼고 대본으로 쓴다 (자막에 나오지 않게)
+    script_text, broll_brackets = parse_broll_script(script_text)
+    broll_sections = []
+    for i, br in enumerate(broll_brackets):
+        got = broll_in[i] if i < len(broll_in) and isinstance(broll_in[i], dict) else {}
+        got_items = got.get("items") or ([{"place": got.get("place", "auto"),
+                                           "files": got.get("files") or []}] if got else [])
+        items = []
+        for k, it in enumerate(br["items"]):
+            g = got_items[k] if k < len(got_items) and isinstance(got_items[k], dict) else {}
+            items.append({**it, "place": g.get("place", "auto"),
+                          "files": [f for f in (g.get("files") or []) if f]})
+        if any(it["files"] for it in items):
+            broll_sections.append({"span": br["span"], "no": i + 1, "items": items})
 
     # 자막 글자 수: 0 이하면 '자동' → 화면 비율(숏츠/롱폼)에 맞는 권장값
     auto_chars = not (max_sub_chars and max_sub_chars > 0)
@@ -4192,7 +4305,7 @@ async def process_video(
                 yield f"data: {json.dumps({'step': 'draft', 'msg': f'⚠ 영상 {len(bg_vids)}개는 배경제거를 캡컷에서 직접 켜주세요 (영상은 미리 처리하지 않습니다)'})}\n\n"
 
             if broll_sections:
-                n_f = sum(len(b["files"]) for b in broll_sections)
+                n_f = sum(len(it["files"]) for b in broll_sections for it in b["items"])
                 yield f"data: {json.dumps({'step': 'draft', 'msg': f'대본 [ ] 구간 {len(broll_sections)}곳에 자료 {n_f}개 넣는 중...'})}\n\n"
             yield f"data: {json.dumps({'step': 'draft', 'msg': f'CapCut draft 생성 중... ({ratio})'})}\n\n"
             name = video.stem

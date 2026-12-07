@@ -381,6 +381,33 @@ def run_min_clip():
     return ok == len(checks)
 
 
+def run_broll_numbers():
+    """자료 검색기 형식: [1. ;말; 문장 2. 문장] — 번호·찾기 기호 빼기, 번호 위치, 줄 쌓기."""
+    raw = "오늘 얘기. [1. 오늘 ;삼성전자; 실적이 좋아.] [2. ;영업이익;이 9조를 넘었어. 3. 시장 'A'보다 높아.] [3.7% 올랐어]"
+    clean, brs = S.parse_broll_script(raw)
+    it2 = brs[1]["items"]
+    tm = [(0, 2_000_000), (2_000_000, 6_000_000)]
+    bt = Path(__file__).parent
+    secs = [{"no": 2, "items": [{"no": 2, "place": "auto", "files": []},
+                                {"no": 3, "place": "auto", "files": []}]}]
+    _m, tracks, _l = S.build_broll_overlays(secs, tm[1:], S.CANVAS_PRESETS["9:16"], 9_000_000)
+    checks = [
+        (clean == "오늘 얘기. 오늘 삼성전자 실적이 좋아. 영업이익이 9조를 넘었어. 시장 A보다 높아. 3.7% 올랐어",
+         f"번호·기호 빼기 {clean!r}"),
+        ([i["no"] for i in it2] == [2, 3], "괄호 하나에 번호 여러 개"),
+        (clean[it2[1]["start"]:brs[1]["span"][1]] == "시장 A보다 높아.", "두 번째 번호 위치"),
+        ([i["keyword"] for i in it2] == ["영업이익", "A"], "찾기 표시 말"),
+        (brs[2]["items"][0]["no"] is None, "소수점은 번호로 안 봄"),
+        (tracks == [], "파일 없으면 아무것도 안 넣음"),
+    ]
+    ok = sum(1 for c, _ in checks if c)
+    for c, name in checks:
+        if not c:
+            print(f"  X  {name}")
+    print(f"  자료 번호: {ok}/{len(checks)} 통과")
+    return ok == len(checks)
+
+
 # ── 3) 잡음 구간 환각 (C3870 사례) ──
 GOLD_NOISE = [
     ("I", ""), ("I it", ""), ("I I, I I, I", ""), ("E E", ""),
@@ -434,8 +461,9 @@ if __name__ == "__main__":
     m = run_money()
     r = run_broll()
     mc = run_min_clip()
+    bn = run_broll_numbers()
     n_lines = sum(len(w) for _s, w in GOLD_SCRIPT)
-    all_ok = a and b and c and d and e and f and g and h and m and r and mc
+    all_ok = a and b and c and d and e and f and g and h and m and r and mc and bn
     print(f"\n원고 기준 총 {n_lines}줄")
     print("전부 통과 ✓" if all_ok else "기준과 다름 ✗")
     sys.exit(0 if all_ok else 1)
