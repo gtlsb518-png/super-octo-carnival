@@ -1322,7 +1322,10 @@
     `(?:^|\\s)(?:${COUNT_NUM}째|${COUNT_NUM}\\s?번째|하나|둘|셋|넷|다섯|여섯|일곱|여덟|아홉|열),$`);
 
   // 쉼표에서 안 자를 말 — 화면 칸에서 고칠 수 있고, 이 컴퓨터에 기억해 둔다
-  const NOSPLIT_DEFAULT = '잠깐, 잠깐만, 집중';
+  const NOSPLIT_DEFAULT = '잠깐, 잠깐만, 집중, 자';
+  // 기본 목록에 새로 넣은 말 — 예전 목록을 저장해 둔 사람에게도 한 번 더해 준다
+  const NOSPLIT_ADDED = {2: ['자']};
+  const NOSPLIT_VER = 2;
   function noSplitList() {
     return (document.getElementById('nosplit-words')?.value || '')
       .split(',').map(w => w.trim()).filter(Boolean);
@@ -1336,9 +1339,17 @@
   }
   (function initNoSplit() {
     const el = document.getElementById('nosplit-words'); if (!el) return;
-    let v = null;
-    try { v = localStorage.getItem('nosplit-words'); } catch (e) {}
-    el.value = v !== null ? v : NOSPLIT_DEFAULT;
+    let v = null, ver = 1;
+    try { v = localStorage.getItem('nosplit-words'); ver = +(localStorage.getItem('nosplit-ver') || 1); } catch (e) {}
+    if (v === null) v = NOSPLIT_DEFAULT;
+    else {
+      const have = v.split(',').map(w => w.trim()).filter(Boolean);
+      for (let k = ver + 1; k <= NOSPLIT_VER; k++)
+        for (const w of NOSPLIT_ADDED[k] || []) if (!have.includes(w)) have.push(w);
+      v = have.join(', ');
+    }
+    el.value = v;
+    try { localStorage.setItem('nosplit-words', v); localStorage.setItem('nosplit-ver', NOSPLIT_VER); } catch (e) {}
   })();
 
   function wrapPlain(seg) {
