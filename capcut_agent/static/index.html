@@ -740,8 +740,11 @@
   document.addEventListener('dragover', e => e.preventDefault());
   document.addEventListener('drop', e => {
     e.preventDefault();
-    // 자료 칸이 있으면 어디에 놓든 '전체 넣기'로 처리 (칸 밖에 살짝 빗나가도 들어가게)
-    if (document.getElementById('broll-all')?.style.display === 'block') { brollDropAll(e); return; }
+    // 대본·자료 칸 안이면 점선 밖에 살짝 빗나가도 '전체 넣기'로 처리
+    // (맨 위 영상 쪽에 놓은 컷편집 영상이 자료로 올라가지 않게, 이 카드 안에서만)
+    const brollCard = document.getElementById('broll-box')?.closest('.card');
+    if (brollCard && brollCard.contains(e.target) &&
+        document.getElementById('broll-all')?.style.display === 'block') { brollDropAll(e); return; }
     const f = e.dataTransfer.files[0];
     if (f && f.path) {
       document.getElementById('video-path').value = f.path;
