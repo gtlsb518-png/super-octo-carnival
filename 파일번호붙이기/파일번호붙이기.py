@@ -2,7 +2,7 @@
 """
 파일 번호 붙이기 (바이낸스 봇과 별개인 독립 프로그램)
 
-- 파일을 넣으면 '수정한 날짜' 순서대로 정렬해서
+- 파일을 넣으면 '수정한 날짜' 순서(또는 '프로그램에 올린 순서')대로 정렬해서
   파일 이름 앞에 1. 2. 3. ... 처럼 번호(앞머리)를 자동으로 붙인다.
 - 앞머리 칸에 "1. " 를 쓰면  1. / 2. / 3.
               "01_" 를 쓰면  01_ / 02_ / 03_
@@ -271,7 +271,7 @@ def rename_all(pairs):
 class App:
     def __init__(self, root):
         self.root = root
-        root.title("파일 번호 붙이기 (수정한 날짜 순)")
+        root.title("파일 번호 붙이기")
         root.geometry("1300x680")
         self.files = []        # 전체 경로 목록
         self.last_undo = []    # [(새 경로, 원래 경로), ...]
@@ -284,8 +284,8 @@ class App:
         e.pack(side="left", padx=(2, 12))
         ttk.Label(top, text="순서:").pack(side="left")
         self.order_var = tk.StringVar(value="오래된 것 먼저")
-        cb = ttk.Combobox(top, textvariable=self.order_var, state="readonly", width=14,
-                          values=["오래된 것 먼저", "최신 것 먼저"])
+        cb = ttk.Combobox(top, textvariable=self.order_var, state="readonly", width=16,
+                          values=["오래된 것 먼저", "최신 것 먼저", "프로그램에 올린 순서"])
         cb.pack(side="left", padx=(2, 12))
         self.strip_var = tk.BooleanVar(value=True)
         ttk.Checkbutton(top, text="이미 붙은 번호는 떼고 다시 붙이기",
@@ -301,6 +301,8 @@ class App:
         ttk.Button(btns, text="📄 파일 추가", command=self.add_files).pack(side="left")
         ttk.Button(btns, text="📁 폴더 추가", command=self.add_folder).pack(side="left", padx=4)
         ttk.Button(btns, text="선택 빼기", command=self.remove_selected).pack(side="left", padx=4)
+        ttk.Button(btns, text="▲ 위로", command=lambda: self.move_selected(-1)).pack(side="left", padx=(12, 0))
+        ttk.Button(btns, text="▼ 아래로", command=lambda: self.move_selected(1)).pack(side="left", padx=4)
         ttk.Button(btns, text="목록 비우기", command=self.clear).pack(side="left", padx=4)
         ttk.Button(btns, text="↩ 되돌리기", command=self.undo).pack(side="right")
         ttk.Button(btns, text="✅ 이름 바꾸기", command=self.apply).pack(side="right", padx=4)
@@ -357,17 +359,42 @@ class App:
 
     # ---------- 파일 넣기 ----------
     def _add(self, paths):
+        """넣은 순서 그대로 목록 끝에 붙인다 (이미 있는 파일은 원래 자리 유지).
+        폴더를 넣으면 그 안 파일은 이름 순으로."""
+        have = set(self.files)
         for p in paths:
             if os.path.isdir(p):
-                for n in os.listdir(p):
-                    fp = os.path.join(p, n)
-                    if os.path.isfile(fp):
-                        self._add([fp])
-            elif os.path.isfile(p):
-                p = os.path.abspath(p)
-                if p not in self.files:
-                    self.files.append(p)
+                subs = sorted((os.path.join(p, n) for n in os.listdir(p)),
+                              key=lambda x: os.path.basename(x).lower())
+                items = [x for x in subs if os.path.isfile(x)]
+            else:
+                items = [p]
+            for fp in items:
+                if os.path.isfile(fp):
+                    fp = os.path.abspath(fp)
+                    if fp not in have:
+                        self.files.append(fp)
+                        have.add(fp)
         self.refresh()
+
+    def move_selected(self, d):
+        """고른 파일을 위/아래로 옮긴다 (자동으로 '프로그램에 올린 순서' 로 바뀜)."""
+        sel = list(self.tree.selection())
+        if not sel:
+            return
+        order = list(self.tree.get_children())  # 지금 화면에 보이는 순서에서 출발
+        idx = sorted(order.index(f) for f in sel)
+        if (d < 0 and idx[0] == 0) or (d > 0 and idx[-1] == len(order) - 1):
+            return
+        for i in (idx if d < 0 else reversed(idx)):
+            order[i], order[i + d] = order[i + d], order[i]
+        self.files = order
+        if self.order_var.get() != "프로그램에 올린 순서":
+            self.order_var.set("프로그램에 올린 순서")  # trace 로 refresh 됨
+        else:
+            self.refresh()
+        self.tree.selection_set(sel)
+        self.tree.see(sel[0])
 
     def add_files(self):
         self._add(filedialog.askopenfilenames(title="번호 붙일 파일 고르기"))
@@ -392,9 +419,12 @@ class App:
     # ---------- 미리보기 ----------
     def plan(self):
         self.files = [f for f in self.files if os.path.isfile(f)]
-        newest = self.order_var.get() == "최신 것 먼저"
-        ordered = sorted(self.files, key=lambda f: (os.path.getmtime(f), os.path.basename(f)),
-                         reverse=newest)
+        mode = self.order_var.get()
+        if mode == "프로그램에 올린 순서":
+            ordered = list(self.files)
+        else:
+            ordered = sorted(self.files, key=lambda f: (os.path.getmtime(f), os.path.basename(f)),
+                             reverse=(mode == "최신 것 먼저"))
         tpl = self.prefix_var.get()
         out = []
         for i, f in enumerate(ordered):
