@@ -1,0 +1,238 @@
+# -*- coding: utf-8 -*-
+"""
+파일 번호 붙이기 (바이낸스 봇과 별개인 독립 프로그램)
+
+- 파일을 넣으면 '수정한 날짜' 순서대로 정렬해서
+  파일 이름 앞에 1. 2. 3. ... 처럼 번호(앞머리)를 자동으로 붙인다.
+- 앞머리 칸에 "1. " 를 쓰면  1. / 2. / 3.
+              "01_" 를 쓰면  01_ / 02_ / 03_
+              "삼성-1 " 을 쓰면 삼성-1 / 삼성-2 ...   (앞머리 안의 첫 숫자가 증가)
+- 바꾸기 전에 미리보기로 확인, 바꾼 뒤엔 [되돌리기] 가능.
+- 끌어다 놓기는 tkinterdnd2 가 설치돼 있을 때만 됨 (pip install tkinterdnd2).
+  없어도 [파일 추가] / [폴더 추가] 버튼으로 똑같이 쓸 수 있음.
+"""
+import os
+import re
+import datetime
+import tkinter as tk
+from tkinter import ttk, filedialog, messagebox
+
+try:
+    from tkinterdnd2 import TkinterDnD, DND_FILES
+    DND_OK = True
+except Exception:
+    DND_OK = False
+
+NUM_RE = re.compile(r"\d+")
+
+
+def make_prefix(template, index):
+    """앞머리 틀 안의 첫 숫자를 시작 번호로 보고 index 만큼 더한다 (자릿수 유지)."""
+    m = NUM_RE.search(template)
+    if not m:  # 숫자가 없으면 끝에 번호를 붙임: "삼성" -> "삼성1", "삼성2"
+        return f"{template}{index + 1}"
+    start = int(m.group())
+    width = len(m.group())
+    num = str(start + index).zfill(width)
+    return template[:m.start()] + num + template[m.end():]
+
+
+def strip_old_prefix(name, template):
+    """예전에 같은 모양으로 붙인 번호를 떼어낸다 (다시 돌릴 때 '1. 2. 삼성' 처럼 겹치지 않게)."""
+    m = NUM_RE.search(template)
+    if m:
+        pat = re.escape(template[:m.start()]) + r"\d+" + re.escape(template[m.end():])
+    else:
+        pat = re.escape(template) + r"\d+"
+    return re.sub("^" + pat, "", name, count=1)
+
+
+def rename_all(pairs):
+    """[(원래, 새)] 를 한꺼번에 바꾼다. 1단계 임시 이름 -> 2단계 최종 이름 (이름이 서로 엇갈려도 안전).
+    중간에 실패하면 원래대로 되돌리고 예외를 다시 던진다. 반환: [(새, 원래), ...]"""
+    done, temps = [], []
+    try:
+        for i, (src, dst) in enumerate(pairs):
+            tmp = os.path.join(os.path.dirname(src), f"__번호임시_{os.getpid()}_{i}__")
+            os.rename(src, tmp)
+            temps.append((tmp, src, dst))
+        for tmp, src, dst in temps:
+            os.rename(tmp, dst)
+            done.append((dst, src))
+    except Exception:
+        for dst, src in done:
+            try: os.rename(dst, src)
+            except Exception: pass
+        for tmp, src, dst in temps:
+            if os.path.exists(tmp):
+                try: os.rename(tmp, src)
+                except Exception: pass
+        raise
+    return done
+
+
+class App:
+    def __init__(self, root):
+        self.root = root
+        root.title("파일 번호 붙이기 (수정한 날짜 순)")
+        root.geometry("900x560")
+        self.files = []        # 전체 경로 목록
+        self.last_undo = []    # [(새 경로, 원래 경로), ...]
+
+        top = ttk.Frame(root, padding=8)
+        top.pack(fill="x")
+        ttk.Label(top, text="앞머리:").pack(side="left")
+        self.prefix_var = tk.StringVar(value="1. ")
+        e = ttk.Entry(top, textvariable=self.prefix_var, width=14)
+        e.pack(side="left", padx=(2, 12))
+        ttk.Label(top, text="순서:").pack(side="left")
+        self.order_var = tk.StringVar(value="오래된 것 먼저")
+        cb = ttk.Combobox(top, textvariable=self.order_var, state="readonly", width=14,
+                          values=["오래된 것 먼저", "최신 것 먼저"])
+        cb.pack(side="left", padx=(2, 12))
+        self.strip_var = tk.BooleanVar(value=True)
+        ttk.Checkbutton(top, text="이미 붙은 번호는 떼고 다시 붙이기",
+                        variable=self.strip_var).pack(side="left")
+        for v in (self.prefix_var, self.order_var, self.strip_var):
+            v.trace_add("write", lambda *a: self.refresh())
+
+        btns = ttk.Frame(root, padding=(8, 0))
+        btns.pack(fill="x")
+        ttk.Button(btns, text="📄 파일 추가", command=self.add_files).pack(side="left")
+        ttk.Button(btns, text="📁 폴더 추가", command=self.add_folder).pack(side="left", padx=4)
+        ttk.Button(btns, text="선택 빼기", command=self.remove_selected).pack(side="left", padx=4)
+        ttk.Button(btns, text="목록 비우기", command=self.clear).pack(side="left", padx=4)
+        ttk.Button(btns, text="↩ 되돌리기", command=self.undo).pack(side="right")
+        ttk.Button(btns, text="✅ 이름 바꾸기", command=self.apply).pack(side="right", padx=4)
+
+        cols = ("no", "date", "old", "new")
+        self.tree = ttk.Treeview(root, columns=cols, show="headings", selectmode="extended")
+        for c, t, w in (("no", "순서", 50), ("date", "수정한 날짜", 150),
+                        ("old", "지금 이름", 300), ("new", "바뀔 이름", 340)):
+            self.tree.heading(c, text=t)
+            self.tree.column(c, width=w, anchor="w")
+        self.tree.pack(fill="both", expand=True, padx=8, pady=8)
+
+        hint = "파일을 이 창에 끌어다 놓거나 [파일 추가]를 누르세요." if DND_OK else \
+               "[파일 추가] / [폴더 추가] 로 넣으세요. (끌어다 놓기: pip install tkinterdnd2)"
+        self.status = tk.StringVar(value=hint)
+        ttk.Label(root, textvariable=self.status, padding=(8, 0, 8, 8)).pack(fill="x")
+
+        if DND_OK:
+            root.drop_target_register(DND_FILES)
+            root.dnd_bind("<<Drop>>", self.on_drop)
+
+    # ---------- 파일 넣기 ----------
+    def _add(self, paths):
+        for p in paths:
+            if os.path.isdir(p):
+                for n in os.listdir(p):
+                    fp = os.path.join(p, n)
+                    if os.path.isfile(fp):
+                        self._add([fp])
+            elif os.path.isfile(p):
+                p = os.path.abspath(p)
+                if p not in self.files:
+                    self.files.append(p)
+        self.refresh()
+
+    def add_files(self):
+        self._add(filedialog.askopenfilenames(title="번호 붙일 파일 고르기"))
+
+    def add_folder(self):
+        d = filedialog.askdirectory(title="폴더 고르기 (안의 파일 전부)")
+        if d:
+            self._add([d])
+
+    def on_drop(self, event):
+        self._add(self.root.tk.splitlist(event.data))
+
+    def remove_selected(self):
+        rm = set(self.tree.selection())
+        self.files = [f for f in self.files if f not in rm]
+        self.refresh()
+
+    def clear(self):
+        self.files = []
+        self.refresh()
+
+    # ---------- 미리보기 ----------
+    def plan(self):
+        self.files = [f for f in self.files if os.path.isfile(f)]
+        newest = self.order_var.get() == "최신 것 먼저"
+        ordered = sorted(self.files, key=lambda f: (os.path.getmtime(f), os.path.basename(f)),
+                         reverse=newest)
+        tpl = self.prefix_var.get()
+        out = []
+        for i, f in enumerate(ordered):
+            name = os.path.basename(f)
+            base = strip_old_prefix(name, tpl) if self.strip_var.get() else name
+            out.append((f, make_prefix(tpl, i) + base))
+        return out
+
+    def refresh(self):
+        self.tree.delete(*self.tree.get_children())
+        for i, (f, new) in enumerate(self.plan(), 1):
+            dt = datetime.datetime.fromtimestamp(os.path.getmtime(f)).strftime("%Y-%m-%d %H:%M:%S")
+            self.tree.insert("", "end", iid=f, values=(i, dt, os.path.basename(f), new))
+        if self.files:
+            self.status.set(f"{len(self.files)}개 파일. 미리보기 확인 후 [이름 바꾸기]를 누르세요.")
+
+    # ---------- 실제로 바꾸기 ----------
+    def apply(self):
+        plan = [(f, os.path.join(os.path.dirname(f), new)) for f, new in self.plan()
+                if os.path.basename(f) != new]
+        if not plan:
+            messagebox.showinfo("알림", "바꿀 파일이 없습니다.")
+            return
+        bad = re.compile(r'[\\/:*?"<>|]')
+        if bad.search(self.prefix_var.get()):
+            messagebox.showerror("오류", '앞머리에 \\ / : * ? " < > | 는 쓸 수 없습니다.')
+            return
+        targets = [n for _, n in plan]
+        srcs = {os.path.normcase(f) for f, _ in plan}
+        if len({os.path.normcase(t) for t in targets}) != len(targets):
+            messagebox.showerror("오류", "바뀔 이름이 서로 겹칩니다. 앞머리를 확인하세요.")
+            return
+        for t in targets:  # 목록 밖의 다른 파일을 덮어쓰지 않게
+            if os.path.exists(t) and os.path.normcase(t) not in srcs:
+                messagebox.showerror("오류", f"이미 같은 이름의 파일이 있습니다:\n{t}")
+                return
+        if not messagebox.askyesno("확인", f"{len(plan)}개 파일 이름을 바꿀까요?"):
+            return
+        try:
+            done = rename_all(plan)
+        except Exception as ex:
+            messagebox.showerror("오류", f"이름 바꾸기 실패, 원래대로 되돌렸습니다:\n{ex}")
+            self.refresh()
+            return
+        self.last_undo = done
+        moved = {src: dst for dst, src in done}
+        self.files = [moved.get(f, f) for f in self.files]
+        self.refresh()
+        self.status.set(f"✅ {len(done)}개 이름 바꿈. 잘못됐으면 [되돌리기].")
+
+    def undo(self):
+        if not self.last_undo:
+            messagebox.showinfo("알림", "되돌릴 게 없습니다.")
+            return
+        try:
+            back = dict(rename_all([(dst, src) for dst, src in self.last_undo]))
+        except Exception as ex:
+            messagebox.showerror("오류", f"되돌리기 실패:\n{ex}")
+            return
+        back = {src: dst for dst, src in back.items()}
+        self.files = [back.get(f, f) for f in self.files]
+        self.last_undo = []
+        self.refresh()
+        self.status.set(f"↩ {len(back)}개 원래 이름으로 되돌림.")
+
+
+def main():
+    root = TkinterDnD.Tk() if DND_OK else tk.Tk()
+    App(root)
+    root.mainloop()
+
+
+if __name__ == "__main__":
+    main()
