@@ -15,3 +15,4 @@ capcut_agent/materials/
 capcut_agent/uploads/
 capcut_agent/runtime/
 capcut_agent/error_log.txt
+capcut_agent/crash_log.txt
