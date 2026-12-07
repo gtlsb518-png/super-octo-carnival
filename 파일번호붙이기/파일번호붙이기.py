@@ -9,7 +9,7 @@
               "삼성-1 " 을 쓰면 삼성-1 / 삼성-2 ...   (앞머리 안의 첫 숫자가 증가)
 - 바꾸기 전에 미리보기로 확인, 바꾼 뒤엔 [되돌리기] 가능.
 - 목록에서 파일을 누르면 오른쪽에 미리보기 (그림·PDF 첫 장·글자 파일).
-  두 번 누르면 기본 프로그램으로 열림.
+  목록에도 작은 그림이 보이고, 두 번 누르면 크게 보기 창 (← → 로 앞뒤 파일, PDF 는 쪽 넘기기).
 - 필요한 라이브러리(tkinterdnd2, pillow, pymupdf)는 없으면 처음 실행할 때 자동 설치를 시도함.
   설치가 안 돼도 [파일 추가] / [폴더 추가] 버튼으로 똑같이 쓸 수 있음.
 """
@@ -66,6 +66,134 @@ IMG_EXT = {".png", ".gif", ".jpg", ".jpeg", ".bmp", ".webp", ".tif", ".tiff", ".
 TXT_EXT = {".txt", ".csv", ".md", ".log", ".json", ".ini", ".py", ".bat", ".xml",
            ".html", ".htm", ".css", ".js", ".srt", ".cfg", ".yaml", ".yml"}
 PREVIEW_W, PREVIEW_H = 340, 420
+THUMB = 56  # 목록 작은 그림 크기
+
+
+class NoPreview(Exception):
+    """미리보기를 만들 수 없을 때 (이유를 글로 담음)."""
+
+
+def render_image(path, max_w, max_h, page=0):
+    """파일을 max_w x max_h 안에 맞는 그림(tk PhotoImage)으로 만든다.
+    반환: (그림, PDF면 전체 쪽수 / 아니면 None). 안 되면 NoPreview."""
+    ext = os.path.splitext(path)[1].lower()
+    if ext == ".pdf":
+        if fitz is None:
+            raise NoPreview("PDF 미리보기는 pymupdf 가 있어야 됩니다 (자동 설치 실패).")
+        doc = fitz.open(path)
+        try:
+            n = doc.page_count
+            pg = doc[max(0, min(page, n - 1))]
+            zoom = min(max_w / pg.rect.width, max_h / pg.rect.height)
+            pix = pg.get_pixmap(matrix=fitz.Matrix(zoom, zoom))
+            return tk.PhotoImage(data=pix.tobytes("ppm")), n
+        finally:
+            doc.close()
+    if ext in IMG_EXT:
+        if Image is not None:
+            im = Image.open(path)
+            try:
+                im.seek(0)
+            except Exception:
+                pass
+            try:  # 휴대폰 사진이 옆으로 누워 보이지 않게
+                from PIL import ImageOps
+                im = ImageOps.exif_transpose(im)
+            except Exception:
+                pass
+            im = im.convert("RGBA") if im.mode not in ("RGB", "RGBA") else im
+            r = min(max_w / im.width, max_h / im.height)
+            size = (max(1, int(im.width * r)), max(1, int(im.height * r)))
+            im = im.resize(size, Image.LANCZOS)
+            return ImageTk.PhotoImage(im), None
+        if ext in (".png", ".gif"):
+            ph = tk.PhotoImage(file=path)
+            k = max(1, -(-ph.width() // max_w), -(-ph.height() // max_h))
+            return (ph.subsample(k, k) if k > 1 else ph), None
+        raise NoPreview("이 그림은 pillow 가 있어야 보입니다 (자동 설치 실패).")
+    raise NoPreview("이 종류는 그림으로 볼 수 없습니다. [📂 열기]로 확인하세요.")
+
+
+def can_render(path):
+    return os.path.splitext(path)[1].lower() in IMG_EXT | {".pdf"}
+
+
+class Viewer(tk.Toplevel):
+    """크게 보기 창. ◀ ▶ (또는 키보드 ← →) 로 목록의 앞/뒤 파일, PDF 는 쪽 넘기기."""
+
+    def __init__(self, app, path):
+        super().__init__(app.root)
+        self.app, self.path, self.page, self.pages = app, path, 0, None
+        self.photo = None
+        sw, sh = self.winfo_screenwidth(), self.winfo_screenheight()
+        self.geometry(f"{int(sw * 0.8)}x{int(sh * 0.85)}+{int(sw * 0.1)}+{int(sh * 0.05)}")
+        bar = ttk.Frame(self, padding=4)
+        bar.pack(fill="x")
+        ttk.Button(bar, text="◀ 앞 파일", command=lambda: self.step_file(-1)).pack(side="left")
+        ttk.Button(bar, text="뒤 파일 ▶", command=lambda: self.step_file(1)).pack(side="left", padx=4)
+        self.pg_prev = ttk.Button(bar, text="◁ 앞 쪽", command=lambda: self.step_page(-1))
+        self.pg_next = ttk.Button(bar, text="뒤 쪽 ▷", command=lambda: self.step_page(1))
+        self.title_var = tk.StringVar()
+        ttk.Label(bar, textvariable=self.title_var).pack(side="left", padx=12)
+        ttk.Button(bar, text="📂 열기", command=lambda: open_path(self.path)).pack(side="right")
+        self.canvas = tk.Label(self, bg="#222", anchor="center")
+        self.canvas.pack(fill="both", expand=True)
+        self.bind("<Left>", lambda e: self.step_file(-1))
+        self.bind("<Right>", lambda e: self.step_file(1))
+        self.bind("<Prior>", lambda e: self.step_page(-1))   # Page Up
+        self.bind("<Next>", lambda e: self.step_page(1))     # Page Down
+        self.bind("<Escape>", lambda e: self.destroy())
+        self._after = None
+        self.canvas.bind("<Configure>", lambda e: self._later())
+        self.focus_set()
+        self.after(50, self.draw)
+
+    def _later(self):
+        if self._after:
+            self.after_cancel(self._after)
+        self._after = self.after(150, self.draw)
+
+    def draw(self):
+        self._after = None
+        if not self.winfo_exists():
+            return
+        w = max(100, self.canvas.winfo_width() - 10)
+        h = max(100, self.canvas.winfo_height() - 10)
+        name = os.path.basename(self.path)
+        try:
+            self.photo, self.pages = render_image(self.path, w, h, self.page)
+            self.canvas.configure(image=self.photo, text="")
+        except NoPreview as ex:
+            self.photo, self.pages = None, None
+            self.canvas.configure(image="", text=str(ex), fg="white")
+        except Exception as ex:
+            self.photo, self.pages = None, None
+            self.canvas.configure(image="", text=f"열 수 없음: {ex}", fg="white")
+        if self.pages:
+            self.pg_prev.pack(side="left", padx=(12, 0))
+            self.pg_next.pack(side="left", padx=4)
+            name += f"   ({self.page + 1} / {self.pages} 쪽)"
+        else:
+            self.pg_prev.pack_forget()
+            self.pg_next.pack_forget()
+        self.title(name)
+        self.title_var.set(name)
+
+    def step_page(self, d):
+        if self.pages and 0 <= self.page + d < self.pages:
+            self.page += d
+            self.draw()
+
+    def step_file(self, d):
+        items = list(self.app.tree.get_children())
+        if self.path not in items:
+            return
+        i = items.index(self.path) + d
+        if 0 <= i < len(items):
+            self.path, self.page = items[i], 0
+            self.app.tree.selection_set([self.path])
+            self.app.tree.see(self.path)
+            self.draw()
 
 
 def human_size(n):
@@ -144,7 +272,7 @@ class App:
     def __init__(self, root):
         self.root = root
         root.title("파일 번호 붙이기 (수정한 날짜 순)")
-        root.geometry("1250x620")
+        root.geometry("1300x680")
         self.files = []        # 전체 경로 목록
         self.last_undo = []    # [(새 경로, 원래 경로), ...]
 
@@ -162,7 +290,10 @@ class App:
         self.strip_var = tk.BooleanVar(value=True)
         ttk.Checkbutton(top, text="이미 붙은 번호는 떼고 다시 붙이기",
                         variable=self.strip_var).pack(side="left")
-        for v in (self.prefix_var, self.order_var, self.strip_var):
+        self.thumb_var = tk.BooleanVar(value=True)
+        ttk.Checkbutton(top, text="목록에 그림 보기",
+                        variable=self.thumb_var).pack(side="left", padx=(12, 0))
+        for v in (self.prefix_var, self.order_var, self.strip_var, self.thumb_var):
             v.trace_add("write", lambda *a: self.refresh())
 
         btns = ttk.Frame(root, padding=(8, 0))
@@ -179,9 +310,13 @@ class App:
         left = ttk.Frame(body)
         body.add(left, weight=3)
         cols = ("no", "date", "old", "new")
-        self.tree = ttk.Treeview(left, columns=cols, show="headings", selectmode="extended")
-        for c, t, w in (("no", "순서", 50), ("date", "수정한 날짜", 150),
-                        ("old", "지금 이름", 300), ("new", "바뀔 이름", 340)):
+        self.style = ttk.Style(root)
+        self.tree = ttk.Treeview(left, columns=cols, show="tree headings", selectmode="extended")
+        self.tree.heading("#0", text="그림")
+        self.tree.column("#0", width=THUMB + 20, stretch=False, anchor="center")
+        self.thumbs = {}  # (경로, 수정시각, 크기) -> 작은 그림 (다시 안 만들게 보관)
+        for c, t, w in (("no", "순서", 50), ("date", "수정한 날짜", 170),
+                        ("old", "지금 이름", 260), ("new", "바뀔 이름", 280)):
             self.tree.heading(c, text=t)
             self.tree.column(c, width=w, anchor="w")
         sb = ttk.Scrollbar(left, orient="vertical", command=self.tree.yview)
@@ -189,22 +324,25 @@ class App:
         sb.pack(side="right", fill="y")
         self.tree.pack(fill="both", expand=True)
         self.tree.bind("<<TreeviewSelect>>", lambda e: self.show_preview())
-        self.tree.bind("<Double-1>", lambda e: self.open_selected())
+        self.tree.bind("<Double-1>", lambda e: self.view_big())
+        self.tree.bind("<Return>", lambda e: self.view_big())
 
         # 오른쪽 미리보기
         right = ttk.LabelFrame(body, text=" 미리보기 ", padding=6)
         body.add(right, weight=1)
         self.pv_info = tk.StringVar(value="목록에서 파일을 누르면 여기에 보입니다.")
-        ttk.Label(right, textvariable=self.pv_info, wraplength=PREVIEW_W,
+        ttk.Label(right, textvariable=self.pv_info, wraplength=PREVIEW_W - 40,
                   justify="left").pack(fill="x")
         pb = ttk.Frame(right)
         pb.pack(fill="x", pady=4)
-        ttk.Button(pb, text="📂 열기", command=self.open_selected).pack(side="left")
-        ttk.Button(pb, text="🔍 폴더에서 보기",
+        ttk.Button(pb, text="🖼 크게 보기", command=self.view_big).pack(side="left")
+        ttk.Button(pb, text="📂 열기", command=self.open_selected).pack(side="left", padx=4)
+        ttk.Button(pb, text="🔍 위치 보기",
                    command=lambda: self.open_selected(select=True)).pack(side="left", padx=4)
         self.pv_area = ttk.Frame(right, width=PREVIEW_W, height=PREVIEW_H)
         self.pv_area.pack(fill="both", expand=True)
-        self.pv_img_label = ttk.Label(self.pv_area, anchor="center")
+        self.pv_img_label = ttk.Label(self.pv_area, anchor="center", cursor="hand2")
+        self.pv_img_label.bind("<Button-1>", lambda e: self.view_big())
         self.pv_text = tk.Text(self.pv_area, wrap="word", width=40, height=20)
         self.pv_photo = None  # 그림이 사라지지 않게 참조 보관
 
@@ -265,12 +403,30 @@ class App:
             out.append((f, make_prefix(tpl, i) + base))
         return out
 
+    def thumb(self, f):
+        """목록용 작은 그림. 한 번 만든 건 보관해서 다시 쓴다. 못 만들면 None."""
+        if not can_render(f):
+            return None
+        st = os.stat(f)
+        key = (f, st.st_mtime, st.st_size)
+        if key not in self.thumbs:
+            try:
+                self.thumbs[key] = render_image(f, THUMB, THUMB)[0]
+            except Exception:
+                self.thumbs[key] = None
+        return self.thumbs[key]
+
     def refresh(self, keep=None):
         keep = list(self.tree.selection()) if keep is None else keep
         self.tree.delete(*self.tree.get_children())
+        show = self.thumb_var.get()
+        self.style.configure("Treeview", rowheight=THUMB + 6 if show else 22)
+        self.tree.column("#0", width=THUMB + 20 if show else 0, minwidth=0)
         for i, (f, new) in enumerate(self.plan(), 1):
             dt = datetime.datetime.fromtimestamp(os.path.getmtime(f)).strftime("%Y-%m-%d %H:%M:%S")
-            self.tree.insert("", "end", iid=f, values=(i, dt, os.path.basename(f), new))
+            img = self.thumb(f) if show else None
+            self.tree.insert("", "end", iid=f, values=(i, dt, os.path.basename(f), new),
+                             **({"image": img} if img else {}))
         if self.files:
             self.status.set(f"{len(self.files)}개 파일. 미리보기 확인 후 [이름 바꾸기]를 누르세요.")
         keep = [k for k in keep if self.tree.exists(k)]
@@ -321,36 +477,24 @@ class App:
         self.pv_img_label.pack(fill="both", expand=True)
 
     def _show_image(self, f):
-        if Image is not None:
-            im = Image.open(f)
-            try:
-                im.seek(0)
-            except Exception:
-                pass
-            im = im.convert("RGBA") if im.mode not in ("RGB", "RGBA") else im
-            im.thumbnail((PREVIEW_W, PREVIEW_H))
-            self._put_photo(ImageTk.PhotoImage(im))
-            return ""
-        if os.path.splitext(f)[1].lower() in (".png", ".gif"):
-            ph = tk.PhotoImage(file=f)
-            k = max(1, -(-ph.width() // PREVIEW_W), -(-ph.height() // PREVIEW_H))
-            self._put_photo(ph.subsample(k, k) if k > 1 else ph)
-            return ""
-        return "이 그림은 pillow 가 있어야 보입니다 (자동 설치 실패)."
-
-    def _show_pdf(self, f):
-        if fitz is None:
-            return "PDF 미리보기는 pymupdf 가 있어야 됩니다 (자동 설치 실패)."
-        doc = fitz.open(f)
         try:
-            n = doc.page_count
-            page = doc[0]
-            zoom = min(PREVIEW_W / page.rect.width, PREVIEW_H / page.rect.height)
-            pix = page.get_pixmap(matrix=fitz.Matrix(zoom, zoom))
-            self._put_photo(tk.PhotoImage(data=pix.tobytes("ppm")))
-        finally:
-            doc.close()
-        return f"PDF 첫 장 ({n}쪽 중)"
+            photo, n = render_image(f, PREVIEW_W, PREVIEW_H)
+        except NoPreview as ex:
+            return str(ex)
+        self._put_photo(photo)
+        tip = "그림을 누르거나 두 번 누르면 크게 보기"
+        return f"PDF 첫 장 ({n}쪽 중) · {tip}" if n else tip
+
+    _show_pdf = _show_image
+
+    def view_big(self):
+        f = self._selected_file()
+        if not f or not os.path.isfile(f):
+            return
+        if can_render(f):
+            Viewer(self, f)
+        else:
+            open_path(f)  # 그림으로 못 보는 종류는 기본 프로그램으로
 
     def _show_text(self, f):
         with open(f, "rb") as fh:
