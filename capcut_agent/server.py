@@ -157,7 +157,8 @@ def make_cutout_png(src: Path, out_dir: Path, stroke: bool = True,
         return out
 
     try:
-        img = Image.open(src).convert("RGBA")
+        from PIL import ImageOps
+        img = ImageOps.exif_transpose(Image.open(src)).convert("RGBA")   # 회전 정보 반영
         cut = remove(img, session=get_rembg_session())
         if cut.mode != "RGBA":
             cut = cut.convert("RGBA")
@@ -2877,6 +2878,60 @@ def get_image_size(path: Path) -> tuple[int, int] | None:
     return None
 
 
+NORM_DIR = BASE_DIR / "outputs" / "normalized"   # 캡컷용으로 정리한 이미지 사본
+
+
+def prepare_image_for_capcut(path: Path) -> Path:
+    """
+    캡컷에서 크기를 고칠 때 이미지가 찌그러지지 않게, 문제 있는 이미지만 깨끗한 PNG 사본으로 바꾼다.
+    (사용자 보고 2026-12: '수정하려고 하면 찌그러져')
+      - 회전 정보(EXIF)가 있는 사진: 픽셀은 세로인데 화면은 가로 → draft 에 적은 크기와 어긋남
+      - 확장자와 실제 형식이 다른 파일(웹에서 받은 .jpg 가 사실 webp/avif): 크기를 못 읽으면
+        1920x1080 으로 잘못 들어가 그 비율로 눌린다
+    보통 jpg/png 는 원본 그대로 쓴다. 원본 파일은 건드리지 않는다.
+    """
+    if path.suffix.lower() not in IMAGE_EXTS or not path.exists():
+        return path
+    try:
+        st = path.stat()
+        key = hashlib.md5(f"{path}|{st.st_mtime_ns}|{st.st_size}".encode()).hexdigest()[:12]
+    except OSError:
+        return path
+    out = NORM_DIR / f"{path.stem}_{key}.png"
+    if out.exists():
+        return out
+    suf = path.suffix.lower()
+    try:
+        from PIL import Image, ImageOps
+        with Image.open(path) as im:
+            fmt = (im.format or "").upper()
+            orient = 1
+            try:
+                orient = int(im.getexif().get(274, 1) or 1)
+            except Exception:
+                pass
+            ext_ok = (fmt == "JPEG" and suf in (".jpg", ".jpeg")) or (fmt == "PNG" and suf == ".png")
+            if orient == 1 and ext_ok:
+                return path
+            NORM_DIR.mkdir(parents=True, exist_ok=True)
+            fixed = ImageOps.exif_transpose(im)
+            fixed = fixed.convert("RGBA" if "A" in fixed.getbands() or fixed.mode == "P" else "RGB")
+            fixed.save(out, "PNG")
+            return out
+    except Exception:
+        pass
+    # PIL 이 못 여는 형식(avif 등) → ffmpeg 로 PNG 변환
+    try:
+        NORM_DIR.mkdir(parents=True, exist_ok=True)
+        subprocess.run(["ffmpeg", "-y", "-v", "error", "-i", str(path), "-frames:v", "1", str(out)],
+                       capture_output=True, timeout=60)
+        if out.exists() and out.stat().st_size > 0:
+            return out
+    except Exception:
+        pass
+    return path
+
+
 def get_media_info(path: Path) -> tuple[int, int, float | None, bool]:
     """(width, height, duration_sec|None, is_image). 이미지는 duration None."""
     is_image = path.suffix.lower() in IMAGE_EXTS
@@ -3278,6 +3333,7 @@ def build_broll_overlays(sections: list[dict], times: list[tuple[int, int] | Non
 
     def make_seg(f: Path, a: int, b: int, slot: dict, si) -> dict | None:
         src_file = Path(cutouts[str(f)]) if str(f) in cutouts else f
+        src_file = prepare_image_for_capcut(src_file)   # 찌그러짐 방지 (회전·형식 정리)
         if not _readable_media(src_file):
             logs.append(f"⚠ {si}: 열 수 없는 파일이라 뺐습니다 — {f.name}")
             return None
@@ -3674,6 +3730,7 @@ def build_draft(
         # 배경제거를 고른 이미지는 미리 만들어 둔 투명 PNG로 바꿔 넣는다
         # (캡컷 배경제거 버튼을 안 눌러도 처음부터 제대로 보이게)
         src_file = Path(cutouts[str(f)]) if str(f) in cutouts else f
+        src_file = prepare_image_for_capcut(src_file)   # 찌그러짐 방지 (회전·형식 정리)
         w, h, dsec, is_img = get_media_info(src_file)
         if is_img:
             src_dur_us = IMAGE_SOURCE_DUR_US
@@ -4047,6 +4104,7 @@ def build_sequence_draft(
         if not f.exists():
             continue
         src_file = Path(cutouts[str(f)]) if str(f) in cutouts else f
+        src_file = prepare_image_for_capcut(src_file)   # 찌그러짐 방지 (회전·형식 정리)
         w, h, dsec, is_img = get_media_info(src_file)
         if is_img:
             src_dur_us = IMAGE_SOURCE_DUR_US
