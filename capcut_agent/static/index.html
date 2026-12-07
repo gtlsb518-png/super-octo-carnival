@@ -901,7 +901,7 @@
     ['image_bottom', '이미지 아래'], ['image_center', '이미지 가운데'],
     ['article_center', '기사 가운데'], ['article_bottom', '기사 아래'],
   ];
-  const BROLL_MULTI_MAX = 3;
+  const BROLL_MULTI_MAX = 8;   // 서버 CHART_MULTI_MAX 와 같게
   const numState = new Map();   // 번호 → {no, place, files, busy}
   let plainSecs = [];           // 번호 없는 괄호 → {key, place, files, busy}
   let brollModel = [];          // [{clean, items:[{obj, text, keyword}]}]

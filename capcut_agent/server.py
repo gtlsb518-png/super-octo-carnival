@@ -2926,28 +2926,54 @@ def _media_segment_dict(seg_id: str, material_id: str, src_start_us: int, dur_us
 # 사용자가 대본에서 [ ]로 감싼 부분의 자막이 나오는 동안 자료(영상·차트·이미지·기사)를
 # 컷편집 영상 '위에' 겹쳐 넣는다. 자리(위치·크기)는 종류마다 정해 둔 것 중에서 고른다.
 #
-# ※ 아래 수치는 임시값이다. 사용자가 만들어 둔 자리 수치를 받으면 바꾼다.
-#    scale = 캡컷 '크기'(1.0 = 100%), x_px / y_px = 캡컷 위치(px, 위쪽이 +)
+# scale = 캡컷 '크기'(1.0 = 100%), x_px / y_px = 캡컷 위치(px, 위쪽이 +)
+# 사용자가 준 값 (2026-12): 차트 가운데 75/0/-17, 이미지 가운데 87/0/426, 차트 2개 칸.
+# 아래 자리는 예전부터 쓰던 값(이미지 79/0/-892, 영상 87/0/-1022).
+# 기사는 따로 받은 값이 없어 이미지와 같은 값을 쓴다.
 BROLL_SLOTS: dict[str, dict] = {
     "video_bottom":   {"label": "영상 아래",        "scale": 0.87,     "x_px": 0.0, "y_px": -1022.0},
     "video_full":     {"label": "영상 전체화면",    "full": True},
     "chart_bottom":   {"label": "차트 아래 작게",   "scale": 0.790416, "x_px": 0.0, "y_px": -892.0},
-    "chart_center":   {"label": "차트 가운데 크게", "scale": 1.0,      "x_px": 0.0, "y_px": 0.0},
+    "chart_center":   {"label": "차트 가운데 크게", "scale": 0.75,     "x_px": 0.0, "y_px": -17.0},
     "chart_multi":    {"label": "차트 여러 개",     "multi": True},
     "image_bottom":   {"label": "이미지 아래",      "scale": 0.790416, "x_px": 0.0, "y_px": -892.0},
-    "image_center":   {"label": "이미지 가운데",    "scale": 1.0,      "x_px": 0.0, "y_px": 0.0},
-    "article_center": {"label": "기사 가운데",      "scale": 1.0,      "x_px": 0.0, "y_px": 0.0},
+    "image_center":   {"label": "이미지 가운데",    "scale": 0.87,     "x_px": 0.0, "y_px": 426.0},
+    "article_center": {"label": "기사 가운데",      "scale": 0.87,     "x_px": 0.0, "y_px": 426.0},
     "article_bottom": {"label": "기사 아래",        "scale": 0.790416, "x_px": 0.0, "y_px": -892.0},
 }
-# 차트 여러 개: 개수별 칸 위치 (임시값 — 위아래로 쌓음)
+# 차트 여러 개: 개수별 칸 위치. 사용자가 준 건 2개까지 — 3~8개는 받기 전까지 자동 배치(임시)
 CHART_MULTI_SLOTS: dict[int, list[dict]] = {
-    2: [{"scale": 0.6, "x_px": 0.0, "y_px": 350.0},
-        {"scale": 0.6, "x_px": 0.0, "y_px": -450.0}],
-    3: [{"scale": 0.45, "x_px": 0.0, "y_px": 500.0},
-        {"scale": 0.45, "x_px": 0.0, "y_px": -50.0},
-        {"scale": 0.45, "x_px": 0.0, "y_px": -600.0}],
+    2: [{"scale": 0.59, "x_px": -261.0, "y_px": -758.0},
+        {"scale": 0.59, "x_px": 272.0, "y_px": -834.0}],
 }
-CHART_MULTI_MAX = max(CHART_MULTI_SLOTS)
+CHART_MULTI_MAX = 8
+
+
+def chart_multi_layout(n: int) -> list[dict]:
+    """
+    차트 n개 칸 위치. 받은 값이 있으면 그대로, 없으면(임시) 2개일 때 모양을 위로 쌓아 만든다:
+    왼쪽·오른쪽 두 줄, 아래에서 위로. 홀수면 마지막 하나는 가운데.
+    """
+    n = max(1, min(n, CHART_MULTI_MAX))
+    if n in CHART_MULTI_SLOTS:
+        return CHART_MULTI_SLOTS[n]
+    if n == 1:
+        return [{"scale": BROLL_SLOTS["chart_center"]["scale"], "x_px": 0.0,
+                 "y_px": BROLL_SLOTS["chart_center"]["y_px"]}]
+    base = CHART_MULTI_SLOTS[2]
+    rows = (n + 1) // 2
+    scale = base[0]["scale"] if rows <= 2 else 0.5
+    step = 380.0 if rows <= 2 else 330.0
+    out = []
+    for k in range(n):
+        r, c = divmod(k, 2)
+        last_alone = (n % 2 == 1 and k == n - 1)
+        x = 0.0 if last_alone else base[c]["x_px"]
+        y = base[0 if last_alone else c]["y_px"] + step * r
+        out.append({"scale": scale, "x_px": x, "y_px": y})
+    return out
+
+
 # 종류별로 쓸 수 있는 자리 (자동일 때 이 안에서 고른다, 앞쪽이 기본)
 BROLL_KIND_SLOTS = {
     "video":   ["video_bottom", "video_full"],
@@ -3259,7 +3285,7 @@ def build_broll_overlays(sections: list[dict], times: list[tuple[int, int] | Non
                 if multi:
                     a, b, lane = t0, t1, k
                     slot_name = "chart_multi"
-                    slot = CHART_MULTI_SLOTS.get(len(files), CHART_MULTI_SLOTS[CHART_MULTI_MAX])[k]
+                    slot = chart_multi_layout(len(files))[k]
                 else:
                     step = (t1 - t0) // len(files)
                     a = t0 + step * k
@@ -3293,8 +3319,7 @@ def build_broll_overlays(sections: list[dict], times: list[tuple[int, int] | Non
             place = it.get("place") or "auto"
             if place == "chart_multi" and len(multi_idx) >= 2:
                 j = multi_idx.index(k)
-                lay = CHART_MULTI_SLOTS.get(min(len(multi_idx), CHART_MULTI_MAX),
-                                            CHART_MULTI_SLOTS[CHART_MULTI_MAX])
+                lay = chart_multi_layout(len(multi_idx))
                 slot_name, slot = "chart_multi", lay[min(j, len(lay) - 1)]
             else:
                 slot_name = pick_slot(place, f, t1 - a)
