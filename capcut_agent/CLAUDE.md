@@ -288,3 +288,6 @@ whole-audio(전체 인식 후 분배)도 금지 — 경계에서 클립 첫말�
 ("none" | "cut" | "cut_stroke"). 서버가 draft 만들기 전에 기존 `build_cutouts`(rembg)로
 투명 PNG를 만들어 `cutouts` 에 넣고, `build_broll_overlays` 가 그 PNG를 쓴다.
 테두리 굵기는 '추가 파일' 칸의 '획 크기' 값(stroke_size)을 같이 쓴다. 영상은 대상 아님.
+- 미리보기: 배경제거를 고르면 `/api/cutout-preview` 가 바로 투명 PNG를 만들어 칸 썸네일을 바꾼다
+  (체크무늬 위에 표시). draft 만들 때 `make_cutout_png` 캐시(같은 파일·테두리·굵기)를 그대로 다시 쓴다.
+  썸네일에 마우스를 올리면 크게(520px) 보인다 — `/api/thumb?w=` 로 영상 첫 장면도 크게 뽑는다.

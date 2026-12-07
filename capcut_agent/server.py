@@ -4452,7 +4452,7 @@ async def browse_file():
 
 
 @app.get("/api/thumb")
-async def get_thumb(path: str):
+async def get_thumb(path: str, w: int = 320):
     """
     선택한 파일의 미리보기 이미지 (목록에서 마우스 올렸을 때 사용).
     이미지는 원본을 그대로, 영상은 첫 프레임을 ffmpeg으로 뽑아 반환한다.
@@ -4465,11 +4465,12 @@ async def get_thumb(path: str):
         return FileResponse(p)
 
     import tempfile
-    out = Path(tempfile.gettempdir()) / f"_capcut_thumb_{abs(hash(str(p)))}.jpg"
+    w = max(160, min(int(w), 1280))           # 마우스 올렸을 때 크게 보려고 크기를 받는다
+    out = Path(tempfile.gettempdir()) / f"_capcut_thumb_{abs(hash(str(p)))}_{w}.jpg"
     if not out.exists():
         subprocess.run(
             ["ffmpeg", "-y", "-v", "error", "-ss", "0.5", "-i", str(p),
-             "-frames:v", "1", "-vf", "scale=320:-1", str(out)],
+             "-frames:v", "1", "-vf", f"scale={w}:-1", str(out)],
             capture_output=True)
     if not out.exists():
         raise HTTPException(404, "미리보기를 만들 수 없습니다.")
@@ -4485,6 +4486,25 @@ async def browse_files():
         return JSONResponse({"files": [str(p) for p in ordered]})
     except Exception as e:
         return JSONResponse({"files": [], "error": str(e)})
+
+
+@app.get("/api/cutout-preview")
+async def cutout_preview(path: str, stroke: bool = True, size: float = 0.15):
+    """
+    자료 칸에서 '배경제거'를 고르면 바로 투명 PNG를 만들어 미리 보여준다.
+    draft 만들 때와 같은 설정이면 같은 파일을 다시 쓴다(두 번 처리 안 함).
+    """
+    p = Path(path)
+    if not p.exists() or p.suffix.lower() not in IMAGE_EXTS:
+        return JSONResponse({"error": "이미지 파일만 배경제거할 수 있습니다"})
+    loop = asyncio.get_event_loop()
+    ok, msg = await loop.run_in_executor(None, ensure_rembg)
+    if not ok:
+        return JSONResponse({"error": f"배경제거 준비 실패: {msg}"})
+    png = await loop.run_in_executor(None, make_cutout_png, p, CUTOUT_DIR, stroke, float(size))
+    if not png:
+        return JSONResponse({"error": "배경제거 실패 — 원본 그대로 들어갑니다"})
+    return JSONResponse({"path": str(png)})
 
 
 MATERIAL_DIR = BASE_DIR / "materials"     # 끌어다 놓은 자료 보관 (draft가 이 경로를 쓴다)
