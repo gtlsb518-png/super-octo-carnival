@@ -1192,6 +1192,7 @@
               ${noText ? `<span style="color:var(--warn);">⚠ 번호 뒤에 문장이 없어요 — 괄호가 번호와 문장 사이에서 잘렸는지 확인 (✂ 버튼으로 다시 만들기)</span>` : ''}</span>
             ${bgSelect(bi, ii, o)}
             ${placeSelect(bi, ii, o.place, null, (!o.showAll && MARK_OPTIONS[it.sym]) || null)}
+            ${blurToggle(o, it.sym)}
             ${optToggle(bi, ii, o, it.sym)}
           </div>
           ${o.files.map((p, k) => fileRow(p, `brollRemove(${bi},${ii},${k})`, o)).join('')}
@@ -1254,6 +1255,19 @@
     </span>`;
   }
   function setShowAll(id, v) { const o = objById.get(id); if (o) { o.showAll = v; drawBroll(); } }
+
+  // 차트일 때만: '흐리게' 효과 (사용자 프로젝트처럼 차트마다 기본으로 켬)
+  function isChartItem(o, sym) {
+    if ((o.place || '').startsWith('chart')) return true;
+    return o.place === 'auto' && (sym === '!' || (o.files[0] && kindOf(o.files[0]) === 'chart'));
+  }
+  function blurToggle(o, sym) {
+    if (!isChartItem(o, sym)) return '';
+    return `<label style="display:inline-flex; gap:4px; align-items:center; font-size:11px; color:var(--muted); cursor:pointer;"
+               title="캡컷 '흐리게' 동영상 효과를 차트 클립에 넣어요 (흐림 0.5)">
+      <input type="checkbox" ${o.blur !== false ? 'checked' : ''} onchange="setBlur(${o.id}, this.checked)" style="accent-color:var(--accent);" />흐리게</label>`;
+  }
+  function setBlur(id, v) { const o = objById.get(id); if (o) { o.blur = v; drawBroll(); } }
 
   // ── 자리 미리보기: 캡컷과 같은 수치로 9:16 화면에 자료 위치·크기를 그린다 ──
   let SLOTS = null;
@@ -1698,6 +1712,7 @@
   let saveTimer = null, restoring = false;
   function packObj(o) {
     return {no: o.no ?? null, key: o.key ?? null, place: o.place, bg: o.bg, files: o.files, showAll: !!o.showAll,
+            blur: o.blur !== false,
             cut: o.cut || {}, extras: (o.extras || []).map(packObj)};
   }
   function saveWorkSoon() {
@@ -1718,7 +1733,7 @@
   }
   function unpackObj(d) {
     const o = reg({no: d.no, key: d.key ?? undefined, place: d.place || 'auto', bg: d.bg || 'none',
-                   files: d.files || [], busy: 0, cut: d.cut || {}, showAll: !!d.showAll});
+                   files: d.files || [], busy: 0, cut: d.cut || {}, showAll: !!d.showAll, blur: d.blur !== false});
     if (o.key === undefined) delete o.key;
     o.extras = (d.extras || []).map(unpackObj);
     return o;
@@ -1750,7 +1765,7 @@
 
   function brollPayload() {
     return brollModel.map(b => ({items: b.items.map(i => ({
-      place: i.obj.place, bg: i.obj.bg, files: i.obj.files,
+      place: i.obj.place, bg: i.obj.bg, files: i.obj.files, blur: i.obj.blur !== false,
       extras: (i.obj.extras || []).map(e => ({place: e.place, bg: e.bg, files: e.files})),
     }))}));
   }

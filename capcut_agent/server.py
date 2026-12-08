@@ -3042,13 +3042,43 @@ CHART_MULTI_MAX = 12
 #   - 줄 안에서는 왼쪽→오른쪽으로 엇갈려 쌓고, 나중 차트가 위 (종목명은 가리지 않음)
 #   - 1/3초(10프레임)씩 늦게 하나씩 나오고 끝은 같이
 #   잰 값: 7개 = 4 + 3,  1번 차트 43% / X -432 / Y -723  → 중심 (324, 1321)
-CHART_W = 466
+#   사용자 프로젝트(draft_content.json) 복합 클립에서 읽은 실제 값:
+#     1줄 위 998~1003, 왼쪽 91~989 / 2줄 위 1224~1232, 왼쪽 148~908, 폭 465 (43.07%)
+#     → 위는 줄마다 한 줄로, 좌우 간격은 똑같이 ('들쭉날쭉한 거 일자로 맞춰줘')
+CHART_W = 465
 CHART_SAFE = (40, 1040)
 CHART_HEADER_H = 86
-CHART_SUB_BAND = (1085, 1210)        # 사용자 최종 영상의 자막 자리 (화면 위에서 px)
-CHART_ROW_SPANS = [(92, 988), (149, 907), (92, 988)]   # 줄마다 왼쪽 시작 ~ 오른쪽 끝
+CHART_SUB_BAND = (1086, 1209)        # 사용자 프로젝트 자막 자리 (y -0.1941 → 1146px 중심)
+CHART_ROW_TOPS = [1000, 1228]        # 1줄: 자막 위로 종목명·가격 / 2줄: 자막 바로 아래
+CHART_ROW_SPANS = [(91, 989), (148, 908), (91, 989)]   # 줄마다 왼쪽 시작 ~ 오른쪽 끝
 CHART_MIN_STEP = 110                 # 옆 차트와 이만큼은 어긋나야 종목명이 보인다
 CHART_STAGGER_US = 333_333           # 1/3초
+
+
+# 차트에 넣는 '흐리게' 동영상 효과 — 사용자 프로젝트에서 그대로 가져옴 (차트 클립마다 붙어 있었음)
+BLUR_EFFECT_ID = "7399464929830423813"
+BLUR_EFFECT_FILE = "2db7bf49d9349e308ef0f46c39b14abf"
+
+
+def make_blur_effect(eff_id: str, strength: float = 0.5) -> dict:
+    """캡컷 '흐리게' 동영상 효과 재료 (클립의 extra_material_refs 로 연결)."""
+    home = os.environ.get("USERPROFILE", "C:/Users/Lusey").replace("\\", "/")
+    return {
+        "id": eff_id, "effect_id": BLUR_EFFECT_ID, "resource_id": BLUR_EFFECT_ID,
+        "name": "흐리게", "type": "video_effect", "sub_type": 0, "bind_segment_id": "",
+        "transparent_params": "",
+        "path": f"{home}/AppData/Local/CapCut/User Data/Cache/effect/{BLUR_EFFECT_ID}/{BLUR_EFFECT_FILE}",
+        "value": 1.0, "category_id": "100000", "category_name": "동영상 효과", "platform": "all",
+        "apply_target_type": 0, "source_platform": 1, "version": "", "item_effect_type": 0,
+        "adjust_params": [{"name": "effects_adjust_blur", "value": strength, "default_value": 0.5}],
+        "time_range": None, "formula_id": "", "apply_time_range": None,
+        "render_index": 11000, "track_render_index": 0, "common_keyframes": [], "request_id": "",
+        "algorithm_artifact_path": "", "disable_effect_faces": [], "covering_relation_change": 0,
+        "enable_mask": True, "effect_mask": [], "enable_video_mask_stroke": True,
+        "enable_video_mask_shadow": True, "aigc_current_artifact_path": "",
+        "aigc_current_artifact_cnt": 0, "aigc_current_artifact_freeze_time": -1,
+        "aigc_current_artifact_freeze_progress": 0.0, "sdk_extra": "",
+    }
 
 
 def chart_multi_place(sizes: list[tuple[int, int]], canvas: dict | None = None) -> list[dict]:
@@ -3076,7 +3106,7 @@ def chart_multi_place(sizes: list[tuple[int, int]], canvas: dict | None = None) 
         r = min(W / max(w, 1), H / max(h, 1))
         return w * r, h * r
 
-    tops = [CHART_SUB_BAND[0] - CHART_HEADER_H, CHART_SUB_BAND[1] + 19]
+    tops = list(CHART_ROW_TOPS)
     if rows_n == 3:
         tops.append(tops[1] + CHART_HEADER_H + 30)
     out, i = [], 0
@@ -3093,7 +3123,7 @@ def chart_multi_place(sizes: list[tuple[int, int]], canvas: dict | None = None) 
             scale = cw / fw
             ch = fh * scale
             cx = min(max(left, CHART_SAFE[0]), CHART_SAFE[1] - cw) + cw / 2
-            cy = (tops[r] if rows_n > 1 else CHART_SUB_BAND[0] - CHART_HEADER_H) + ch / 2
+            cy = (tops[r] if rows_n > 1 else tops[0]) + ch / 2
             out.append({"scale": round(scale, 6),
                         "x_px": round(2 * (cx - W / 2), 1),      # 캡컷 위치 숫자 = 2 × 실제 거리
                         "y_px": round(2 * (H / 2 - cy), 1)})
@@ -3430,6 +3460,11 @@ def build_broll_overlays(sections: list[dict], times: list[tuple[int, int] | Non
         except Exception:
             return 1080, 1490
 
+    def add_blur(seg: dict):
+        eff_id = str(uuid.uuid4()).upper()
+        materials.append(make_blur_effect(eff_id))
+        seg.setdefault("extra_material_refs", []).append(eff_id)
+
     def make_seg(f: Path, a: int, b: int, slot: dict, si) -> dict | None:
         src_file = Path(cutouts[str(f)]) if str(f) in cutouts else f
         src_file = prepare_image_for_capcut(src_file)   # 찌그러짐 방지 (회전·형식 정리)
@@ -3526,6 +3561,8 @@ def build_broll_overlays(sections: list[dict], times: list[tuple[int, int] | Non
                     slot_name = pick_slot(place, f, b - a, it.get("sym", ""))
                     slot = BROLL_SLOTS[slot_name]
                 seg = make_seg(f, a, b, slot, si)
+                if seg and it.get("blur") and slot_name.startswith("chart"):
+                    add_blur(seg)
                 if seg:
                     put(lane, seg)
                     note(si, a, a + seg["target_timerange"]["duration"], lane, slot_name, f.name)
@@ -3566,6 +3603,8 @@ def build_broll_overlays(sections: list[dict], times: list[tuple[int, int] | Non
                 slot_name = pick_slot(place, f, t1 - a, it.get("sym", ""))
                 slot = BROLL_SLOTS[slot_name]
             seg = make_seg(f, a, t1, slot, si)
+            if seg and it.get("blur") and slot_name.startswith("chart"):
+                add_blur(seg)
             if seg:
                 put(k, seg)
                 history.append(slot_name)
@@ -3880,6 +3919,7 @@ def build_draft(
     # ── 대본 [ ] 구간 자료: 그 구간 자막이 나오는 동안 영상 위에 겹쳐 넣기 ──
     broll_tracks: list[list[dict]] = []
     broll_files: list[Path] = []
+    broll_effects: list[dict] = []         # 차트 '흐리게' 효과 재료
     if broll_sections:
         if not sub_chunks:
             if broll_log is not None:
@@ -3900,7 +3940,8 @@ def build_draft(
                 item_starts.append([tm[0] if tm else None] + [x[0] if x else None for x in found])
             b_mats, broll_tracks, b_logs = build_broll_overlays(
                 broll_sections, times, canvas, final_duration, cutouts, item_starts, broll_summary)
-            extra_materials.extend(b_mats)
+            extra_materials.extend(m for m in b_mats if m.get("type") != "video_effect")
+            broll_effects.extend(m for m in b_mats if m.get("type") == "video_effect")
             for sec in broll_sections:
                 for it in sec.get("items") or [sec]:
                     for x in [it] + (it.get("extras") or []):
@@ -4046,7 +4087,7 @@ def build_draft(
             "realtime_denoises": [], "audio_pannings": [], "audio_pitch_shifts": [],
             "video_trackings": [], "hsl": [], "drafts": [], "color_curves": [],
             "hsl_curves": [], "primary_color_wheels": [], "log_color_wheels": [],
-            "video_effects": [], "audio_balances": [], "handwrites": [],
+            "video_effects": broll_effects, "audio_balances": [], "handwrites": [],
             "manual_deformations": [], "manual_beautys": [], "plugin_effects": [],
             "sound_channel_mappings": [], "green_screens": [], "shapes": [],
             "material_colors": [], "digital_humans": [], "digital_human_model_dressing": [],
@@ -4349,7 +4390,7 @@ async def process_video(
                     extras.append({"place": e.get("place", "auto"),
                                    "bg": e.get("bg") if e.get("bg") in ("cut", "cut_stroke") else "none",
                                    "files": [f for f in e["files"] if f][:1]})
-            items.append({**it, "place": g.get("place", "auto"), "bg": bg,
+            items.append({**it, "place": g.get("place", "auto"), "bg": bg, "blur": bool(g.get("blur")),
                           "files": [f for f in (g.get("files") or []) if f], "extras": extras})
         if any(it["files"] or it["extras"] for it in items):
             broll_sections.append({"span": br["span"], "no": i + 1, "items": items})
