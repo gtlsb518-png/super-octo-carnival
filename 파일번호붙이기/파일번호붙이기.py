@@ -62,7 +62,8 @@ _pil = _ensure("pillow", _imp_pil)
 Image, ImageTk = _pil if _pil else (None, None)
 fitz = _ensure("pymupdf", _imp_fitz)
 
-IMG_EXT = {".png", ".gif", ".jpg", ".jpeg", ".bmp", ".webp", ".tif", ".tiff", ".ico"}
+IMG_EXT = {".png", ".gif", ".jpg", ".jpeg", ".jfif", ".jpe", ".pjpeg", ".pjp",
+           ".bmp", ".webp", ".tif", ".tiff", ".ico"}
 TXT_EXT = {".txt", ".csv", ".md", ".log", ".json", ".ini", ".py", ".bat", ".xml",
            ".html", ".htm", ".css", ".js", ".srt", ".cfg", ".yaml", ".yml"}
 PREVIEW_W, PREVIEW_H = 340, 420
