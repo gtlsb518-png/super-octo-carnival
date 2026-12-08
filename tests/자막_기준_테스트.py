@@ -417,6 +417,12 @@ def run_broll_numbers():
         ([i["keyword"] for i in it2] == ["영업이익", "A"], "찾기 표시 말"),
         (brs[2]["items"][0]["no"] is None, "소수점은 번호로 안 봄"),
         (tracks == [], "파일 없으면 아무것도 안 넣음"),
+        # 차트 여러 개 자동 배치: 사용자 캡컷 작업(7개 중 1번 = 43% / X -432 / Y -723)과 같게, 청록 선 안쪽
+        (abs(S.chart_multi_place([(1080, 1490)] * 7)[0]["x_px"] + 432) < 8
+         and abs(S.chart_multi_place([(1080, 1490)] * 7)[0]["y_px"] + 723) < 8
+         and abs(S.chart_multi_place([(1080, 1490)] * 7)[0]["scale"] - 0.43) < 0.01, "차트 7개 1번 위치"),
+        (all(40 <= 540 + l["x_px"] / 2 - 1084 * l["scale"] / 2 and 540 + l["x_px"] / 2 + 1084 * l["scale"] / 2 <= 1040
+             for n in range(1, 13) for l in S.chart_multi_place([(1080, 1490)] * n)), "1~12개 모두 청록 선 안"),
         # 실제 검색기 대본(사용자 제공): !말! 표시, 괄호 끝 번호
         (S.parse_broll_script("[첫째, 5. !LG전자! 6. ;냉각기 LG전자;를 체크해.]")[0] == "첫째, LG전자 냉각기 LG전자를 체크해.",
          "!말! 표시 빼기"),

@@ -3031,7 +3031,74 @@ CHART_MULTI_SLOTS: dict[int, list[dict]] = {
     2: [{"scale": 0.59, "x_px": -261.0, "y_px": -758.0},
         {"scale": 0.59, "x_px": 272.0, "y_px": -834.0}],
 }
-CHART_MULTI_MAX = 8
+CHART_MULTI_MAX = 12
+
+# ── 차트 여러 개 자동 배치 (사용자 실제 캡컷 작업에서 잰 값, 2026-12) ──
+# 화면(1080x1920) 실제 픽셀 기준. 캡컷 위치 숫자 = 2 × (실제 픽셀 거리) 로 바꿔 넣는다.
+#   - 차트마다 가로 폭을 같게(466px = 세로 휴대폰 캡처 43%) → 크기 비슷하게
+#   - 청록색 선(좌 40 · 우 1040px)을 넘지 않는다
+#   - 1줄째: 차트 윗부분(종목명·가격 86px)이 자막 바로 위에 보이게
+#     2줄째: 자막 바로 아래부터 (조금 안쪽으로 들여서)
+#   - 줄 안에서는 왼쪽→오른쪽으로 엇갈려 쌓고, 나중 차트가 위 (종목명은 가리지 않음)
+#   - 1/3초(10프레임)씩 늦게 하나씩 나오고 끝은 같이
+#   잰 값: 7개 = 4 + 3,  1번 차트 43% / X -432 / Y -723  → 중심 (324, 1321)
+CHART_W = 466
+CHART_SAFE = (40, 1040)
+CHART_HEADER_H = 86
+CHART_SUB_BAND = (1085, 1210)        # 사용자 최종 영상의 자막 자리 (화면 위에서 px)
+CHART_ROW_SPANS = [(92, 988), (149, 907), (92, 988)]   # 줄마다 왼쪽 시작 ~ 오른쪽 끝
+CHART_MIN_STEP = 110                 # 옆 차트와 이만큼은 어긋나야 종목명이 보인다
+CHART_STAGGER_US = 333_333           # 1/3초
+
+
+def chart_multi_place(sizes: list[tuple[int, int]], canvas: dict | None = None) -> list[dict]:
+    """
+    차트 n개(최대 12)의 크기·위치 (캡컷 값: scale, x_px, y_px).  sizes = [(가로, 세로), …] 원본 픽셀.
+    8개까지는 2줄(자막 위 · 자막 아래), 9~12개는 3줄. 줄 안에서는 엇갈려 쌓는다.
+    """
+    canvas = canvas or {"width": 1080, "height": 1920}
+    W, H = canvas.get("width", 1080), canvas.get("height", 1920)
+    n = len(sizes)
+    if n == 0:
+        return []
+    rows_n = 2 if n <= 8 else 3
+    if n == 1:
+        rows_n = 1
+    per = [n // rows_n + (1 if i < n % rows_n else 0) for i in range(rows_n)]
+    cw = CHART_W if rows_n < 3 else 400
+    # 한 줄에 많으면 종목명이 보일 만큼 폭을 줄인다
+    for k, (lo, hi) in zip(per, CHART_ROW_SPANS):
+        if k > 1:
+            cw = min(cw, (hi - lo) - CHART_MIN_STEP * (k - 1))
+    cw = max(cw, 260)
+
+    def fit(w, h):                          # 캡컷 기본 = 화면 안에 맞춤 (크기 100%)
+        r = min(W / max(w, 1), H / max(h, 1))
+        return w * r, h * r
+
+    tops = [CHART_SUB_BAND[0] - CHART_HEADER_H, CHART_SUB_BAND[1] + 19]
+    if rows_n == 3:
+        tops.append(tops[1] + CHART_HEADER_H + 30)
+    out, i = [], 0
+    for r, k in enumerate(per):
+        lo, hi = CHART_ROW_SPANS[min(r, len(CHART_ROW_SPANS) - 1)]
+        if k == 1:
+            lefts = [(lo + hi - cw) / 2]
+        else:
+            step = (hi - cw - lo) / (k - 1)
+            lefts = [lo + step * j for j in range(k)]
+        for left in lefts:
+            w, h = sizes[i]
+            fw, fh = fit(w, h)
+            scale = cw / fw
+            ch = fh * scale
+            cx = min(max(left, CHART_SAFE[0]), CHART_SAFE[1] - cw) + cw / 2
+            cy = (tops[r] if rows_n > 1 else CHART_SUB_BAND[0] - CHART_HEADER_H) + ch / 2
+            out.append({"scale": round(scale, 6),
+                        "x_px": round(2 * (cx - W / 2), 1),      # 캡컷 위치 숫자 = 2 × 실제 거리
+                        "y_px": round(2 * (H / 2 - cy), 1)})
+            i += 1
+    return out
 
 
 def chart_multi_layout(n: int) -> list[dict]:
@@ -3353,6 +3420,16 @@ def build_broll_overlays(sections: list[dict], times: list[tuple[int, int] | Non
             return None
         return Path(f)
 
+    def size_of(f: Path) -> tuple[int, int]:
+        """배치 계산용 실제 크기 (배경제거·회전 정리까지 반영한 파일 기준)."""
+        src = Path(cutouts[str(f)]) if str(f) in cutouts else f
+        src = prepare_image_for_capcut(src)
+        try:
+            w, h, _d, _i = get_media_info(src)
+            return int(w), int(h)
+        except Exception:
+            return 1080, 1490
+
     def make_seg(f: Path, a: int, b: int, slot: dict, si) -> dict | None:
         src_file = Path(cutouts[str(f)]) if str(f) in cutouts else f
         src_file = prepare_image_for_capcut(src_file)   # 찌그러짐 방지 (회전·형식 정리)
@@ -3434,11 +3511,13 @@ def build_broll_overlays(sections: list[dict], times: list[tuple[int, int] | Non
                 logs.append(f"⚠ {si}: 차트 여러 개는 {CHART_MULTI_MAX}개까지 — 나머지는 뺐습니다")
                 files = files[:CHART_MULTI_MAX]
             names, slot_name = [], ""
+            lay = chart_multi_place([size_of(f) for f in files], canvas) if multi else []
             for k, f in enumerate(files):
                 if multi:
-                    a, b, lane = t0, t1, k
+                    a = min(t0 + CHART_STAGGER_US * k, max(t0, t1 - 500_000))   # 1/3초씩 늦게 하나씩
+                    b, lane = t1, k
                     slot_name = "chart_multi"
-                    slot = chart_multi_layout(len(files))[k]
+                    slot = lay[k]
                 else:
                     step = (t1 - t0) // len(files)
                     a = t0 + step * k
@@ -3464,6 +3543,11 @@ def build_broll_overlays(sections: list[dict], times: list[tuple[int, int] | Non
 
         # ── 번호 있는 괄호: 번호마다 한 줄씩 위로 쌓는다 ──
         multi_idx = [k for k, it in enumerate(items) if it.get("place") == "chart_multi"]
+        multi_lay = []
+        if len(multi_idx) >= 2:
+            mf = [next(iter(f for f in (usable(x, "") for x in items[k].get("files") or []) if f), None)
+                  for k in multi_idx]
+            multi_lay = chart_multi_place([size_of(f) if f else (1080, 1490) for f in mf], canvas)
         for k, it in enumerate(items):
             si = f"{it['no']}번" if it.get("no") is not None else f"{bno}번 괄호"
             a = t0 if k == 0 else max(t0, min(starts[k] if k < len(starts) and starts[k]
@@ -3476,8 +3560,8 @@ def build_broll_overlays(sections: list[dict], times: list[tuple[int, int] | Non
             place = it.get("place") or "auto"
             if place == "chart_multi" and len(multi_idx) >= 2:
                 j = multi_idx.index(k)
-                lay = chart_multi_layout(len(multi_idx))
-                slot_name, slot = "chart_multi", lay[min(j, len(lay) - 1)]
+                slot_name, slot = "chart_multi", multi_lay[min(j, len(multi_lay) - 1)]
+                a = min(t0 + CHART_STAGGER_US * j, max(t0, t1 - 500_000))   # 1/3초씩 늦게 하나씩
             else:
                 slot_name = pick_slot(place, f, t1 - a, it.get("sym", ""))
                 slot = BROLL_SLOTS[slot_name]
@@ -4673,7 +4757,9 @@ async def get_slots(ratio: str = "9:16"):
     return JSONResponse({
         "canvas": {"w": canvas["width"], "h": canvas["height"], "subtitle_y": canvas["subtitle_y"]},
         "slots": BROLL_SLOTS,
-        "multi": {str(n): chart_multi_layout(n) for n in range(2, CHART_MULTI_MAX + 1)},
+        "multi": {str(n): chart_multi_layout(n) for n in range(2, 9)},
+        "chart": {"w": CHART_W, "safe": CHART_SAFE, "header_h": CHART_HEADER_H, "sub_band": CHART_SUB_BAND,
+                  "spans": CHART_ROW_SPANS, "min_step": CHART_MIN_STEP, "max": CHART_MULTI_MAX},
         "kind_slots": BROLL_KIND_SLOTS,
     })
 

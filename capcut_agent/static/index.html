@@ -960,7 +960,7 @@
     ['image_bottom', '이미지 아래'], ['image_center', '이미지 가운데'],
     ['article_center', '기사 가운데'], ['article_bottom', '기사 아래'],
   ];
-  const BROLL_MULTI_MAX = 8;   // 서버 CHART_MULTI_MAX 와 같게
+  const BROLL_MULTI_MAX = 12;  // 서버 CHART_MULTI_MAX 와 같게
   const numState = new Map();   // 번호 → {no, place, files, busy}
   let plainSecs = [];           // 번호 없는 괄호 → {key, place, files, busy}
   let brollModel = [];          // [{clean, items:[{obj, text, keyword}]}]
@@ -1288,6 +1288,32 @@
     return 'image';
   }
 
+  // 차트 여러 개 자동 배치 — 서버 chart_multi_place 와 같은 계산
+  function chartPlace(sizes) {
+    const K = SLOTS.chart, W = SLOTS.canvas.w, H = SLOTS.canvas.h, n = sizes.length;
+    if (!n) return [];
+    const rowsN = n === 1 ? 1 : (n <= 8 ? 2 : 3);
+    const per = [...Array(rowsN)].map((_, i) => Math.floor(n / rowsN) + (i < n % rowsN ? 1 : 0));
+    let cw = rowsN < 3 ? K.w : 400;
+    per.forEach((k, r) => { const [lo, hi] = K.spans[r]; if (k > 1) cw = Math.min(cw, (hi - lo) - K.min_step * (k - 1)); });
+    cw = Math.max(cw, 260);
+    const tops = [K.sub_band[0] - K.header_h, K.sub_band[1] + 19];
+    if (rowsN === 3) tops.push(tops[1] + K.header_h + 30);
+    const out = []; let i = 0;
+    per.forEach((k, r) => {
+      const [lo, hi] = K.spans[Math.min(r, K.spans.length - 1)];
+      const lefts = k === 1 ? [(lo + hi - cw) / 2] : [...Array(k)].map((_, j) => lo + (hi - cw - lo) / (k - 1) * j);
+      lefts.forEach(left => {
+        const [w, h] = sizes[i++];
+        const rr = Math.min(W / w, H / h), fw = w * rr, fh = h * rr, sc = cw / fw;
+        const cx = Math.min(Math.max(left, K.safe[0]), K.safe[1] - cw) + cw / 2;
+        const cy = (rowsN > 1 ? tops[r] : K.sub_band[0] - K.header_h) + fh * sc / 2;
+        out.push({scale: sc, x_px: 2 * (cx - W / 2), y_px: 2 * (H / 2 - cy)});
+      });
+    });
+    return out;
+  }
+
   // 이 괄호에서 동시에 보이는 자료들 (줄 순서대로)
   function previewLayers(b) {
     if (!SLOTS) return [];
@@ -1317,11 +1343,12 @@
       const o = it.obj;
       (o.extras || []).forEach(e => e.files[0] && extras.push(e));
       if (!o.files.length) return;
+      const sz = p => mediaSize(shown(o, p)) || [1080, 1490];
       if (o.no == null && o.place === 'chart_multi' && o.files.length >= 2) {
-        const lay = SLOTS.multi[Math.min(o.files.length, 8)];
-        o.files.forEach((p, j) => out.push({p: shown(o, p), slot: lay[j], lane: j, name: '여러 개', auto: false}));
+        const lay = chartPlace(o.files.slice(0, BROLL_MULTI_MAX).map(sz));
+        o.files.slice(0, BROLL_MULTI_MAX).forEach((p, j) => out.push({p: shown(o, p), slot: lay[j], lane: j, name: (j + 1) + '', auto: false}));
       } else if (o.place === 'chart_multi' && multiIdx.length >= 2) {
-        const lay = SLOTS.multi[Math.min(multiIdx.length, 8)];
+        const lay = chartPlace(multiIdx.map(m => { const q = items[m].obj; return q.files[0] ? (mediaSize(shown(q, q.files[0])) || [1080, 1490]) : [1080, 1490]; }));
         out.push({p: shown(o, o.files[0]), slot: lay[multiIdx.indexOf(k)], lane: k, name: (o.no ?? '') + '', auto: false});
       } else {
         const [sn, auto] = slotOf(o, o.files[0], it.sym);
