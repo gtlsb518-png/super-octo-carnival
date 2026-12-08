@@ -419,6 +419,16 @@
         <input type="range" id="max-sub-chars" min="8" max="26" value="12" step="1"
                oninput="document.getElementById('chars-val').textContent = this.value + ' 자'" />
       </div>
+
+      <div style="margin-top:12px; display:flex; gap:10px; align-items:center; flex-wrap:wrap; font-size:12px;">
+        <span>자막 위치 Y</span>
+        <input type="number" id="sub-y" value="-373" step="1"
+          oninput="saveSubY(); scheduleDraw()"
+          style="width:80px; background:#000; border:1px solid var(--border); border-radius:var(--radius);
+                 color:var(--text); font-family:var(--mono); font-size:12px; padding:4px 6px; outline:none;" />
+        <span style="font-size:11px; color:var(--muted);">캡컷 위치 숫자 (기본 -373 = 지금 쓰는 프로젝트 자막 자리).
+          차트 여러 개는 이 자막 바로 위·아래로 놓여요 (세로 화면 기준)</span>
+      </div>
     </div>
     <div style="margin-top:14px;">
       <label style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px; font-size:12px; color:var(--muted);">
@@ -827,7 +837,7 @@
     const ngShort = chk('ng-on') ? num('ng-short', 1.5) : 0;
 
     const xhr = new XMLHttpRequest();
-    xhr.open('POST', `/api/process?video_path=${encoded}&noise_db=${noiseDb}&min_silence=${minSil}&use_subtitle=${useSub}&ratio=${encodeURIComponent(ratio)}&max_sub_chars=${maxChars}&head_trim=${headTrim}&tail_trim=${tailTrim}&min_clip=${minClip}&ng_short=${ngShort}&auto_noise=${autoNoise}`);
+    xhr.open('POST', `/api/process?video_path=${encoded}&noise_db=${noiseDb}&min_silence=${minSil}&use_subtitle=${useSub}&ratio=${encodeURIComponent(ratio)}&max_sub_chars=${maxChars}${ratio === '9:16' ? '&sub_y=' + subYNorm() : ''}&head_trim=${headTrim}&tail_trim=${tailTrim}&min_clip=${minClip}&ng_short=${ngShort}&auto_noise=${autoNoise}`);
 
     xhr.setRequestHeader('Content-Type', 'application/json');
 
@@ -1302,6 +1312,18 @@
     return 'image';
   }
 
+  // 자막 위치: 캡컷 위치 숫자(Y) ↔ draft 값(= 숫자 ÷ 화면 높이)
+  function subYNorm() {
+    if (SLOTS && SLOTS.canvas.w > SLOTS.canvas.h) return SLOTS.canvas.subtitle_y;   // 가로 화면은 기본값
+    const v = parseFloat(document.getElementById('sub-y')?.value);
+    const H = SLOTS?.canvas?.h || 1920;
+    return Number.isFinite(v) ? Math.max(-0.99, Math.min(0.99, v / H)) : (SLOTS?.canvas?.subtitle_y ?? -0.1941);
+  }
+  function saveSubY() { try { localStorage.setItem('sub-y', document.getElementById('sub-y').value); } catch (e) {} }
+  (function initSubY() {
+    try { const v = localStorage.getItem('sub-y'); if (v !== null) document.getElementById('sub-y').value = v; } catch (e) {}
+  })();
+
   // 차트 여러 개 자동 배치 — 서버 chart_multi_place 와 같은 계산
   function chartPlace(sizes) {
     const K = SLOTS.chart, W = SLOTS.canvas.w, H = SLOTS.canvas.h, n = sizes.length;
@@ -1311,7 +1333,8 @@
     let cw = rowsN < 3 ? K.w : 400;
     per.forEach((k, r) => { const [lo, hi] = K.spans[r]; if (k > 1) cw = Math.min(cw, (hi - lo) - K.min_step * (k - 1)); });
     cw = Math.max(cw, 260);
-    const tops = [K.sub_band[0] - K.header_h, K.sub_band[1] + 19];
+    const subC = H / 2 - subYNorm() * H / 2;              // 자막 중심 → 1줄은 바로 위, 2줄은 바로 아래
+    const tops = [Math.round(subC - 146), Math.round(subC + 82)];
     if (rowsN === 3) tops.push(tops[1] + K.header_h + 30);
     const out = []; let i = 0;
     per.forEach((k, r) => {
@@ -1321,7 +1344,7 @@
         const [w, h] = sizes[i++];
         const rr = Math.min(W / w, H / h), fw = w * rr, fh = h * rr, sc = cw / fw;
         const cx = Math.min(Math.max(left, K.safe[0]), K.safe[1] - cw) + cw / 2;
-        const cy = (rowsN > 1 ? tops[r] : K.sub_band[0] - K.header_h) + fh * sc / 2;
+        const cy = (rowsN > 1 ? tops[r] : tops[0]) + fh * sc / 2;
         out.push({scale: sc, x_px: 2 * (cx - W / 2), y_px: 2 * (H / 2 - cy)});
       });
     });
@@ -1401,12 +1424,12 @@
                        padding:0 3px; line-height:1.4;">${escHtml(L.name || '·')}</span></div>`;
     }).join('');
     // 자막 자리: 컷편집 때 자막에 넣는 값(subtitle_y, draft 값)을 그대로 — 실제 거리 = 값 × 화면 높이 ÷ 2
-    const subY = (C.h / 2 - C.subtitle_y * C.h / 2) * f;
+    const subY = (C.h / 2 - subYNorm() * C.h / 2) * f;
     return `<div style="position:relative; width:${W}px; height:${H}px; background:#1a1a1a; overflow:hidden;
               border:1px solid #333; border-radius:4px; flex-shrink:0;">
         ${boxes}
-        <div style="position:absolute; left:8%; right:8%; top:${subY - 7 * f * 10}px; height:${14 * f * 10}px; z-index:99;
-             background:rgba(255,255,255,.18); border-radius:2px; color:#fff; font-size:${W > 150 ? 12 : 7}px;
+        <div style="position:absolute; left:12%; right:12%; top:${subY - 62 * f}px; height:${124 * f}px; z-index:99;
+             background:rgba(0,0,0,.82); outline:1px solid rgba(255,255,255,.6); color:#fff; font-size:${W > 150 ? 12 : 8}px;
              display:flex; align-items:center; justify-content:center;">자막</div>
       </div>`;
   }

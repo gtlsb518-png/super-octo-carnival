@@ -2566,7 +2566,9 @@ def get_video_resolution(video_path: Path) -> tuple[int, int]:
 #   (max_sub_chars 를 0 이하로 주면 이 값을 자동으로 쓴다)
 CANVAS_PRESETS = {
     # 숏츠 sub_chars=10 — 손편집본(5ec41315) 자막 글자 수 중앙 9자 / 상위10% 12자 기준
-    "9:16":  {"width": 1080, "height": 1920, "subtitle_y": -0.35,   "sub_chars": 10},  # 숏츠 (기본)
+    # 자막 y: 사용자 실제 프로젝트(자막 104개 전부) 값 -0.1941 (화면 위에서 1146px, 약 60%) — 2026-12
+    #   (예전 기본 -0.35). 화면의 '자막 위치 Y'(캡컷 위치 숫자, 기본 -373)로 바꿀 수 있고 차트 배치도 따라간다
+    "9:16":  {"width": 1080, "height": 1920, "subtitle_y": -0.1941, "sub_chars": 10},  # 숏츠 (기본)
     "16:9":  {"width": 1920, "height": 1080, "subtitle_y": -0.6907, "sub_chars": 20},  # 가로
 }
 
@@ -3106,7 +3108,10 @@ def chart_multi_place(sizes: list[tuple[int, int]], canvas: dict | None = None) 
         r = min(W / max(w, 1), H / max(h, 1))
         return w * r, h * r
 
-    tops = list(CHART_ROW_TOPS)
+    # 자막 위치 기준: 1줄은 종목명·가격이 자막 바로 위, 2줄은 자막 바로 아래
+    #   (사용자 프로젝트: 자막 중심 1146px → 1줄 위 1000, 2줄 위 1228)
+    sub_c = H / 2 - canvas.get("subtitle_y", -0.1941) * H / 2
+    tops = [round(sub_c - 146), round(sub_c + 82)]
     if rows_n == 3:
         tops.append(tops[1] + CHART_HEADER_H + 30)
     out, i = [], 0
@@ -3787,6 +3792,7 @@ def build_draft(
     broll_sections: list[dict] | None = None,
     broll_log: list[str] | None = None,
     broll_summary: list[dict] | None = None,
+    subtitle_y: float | None = None,
 ) -> Path:
     """
     keep_override: 처리 중에 확정한 컷 클립(같은 말 반복 자르기까지 반영). 있으면 그대로 쓴다.
@@ -3811,7 +3817,9 @@ def build_draft(
     unify_place:   이어붙이는 자료화면의 크기·위치를 MEDIA_PLACE로 통일
     """
     bg_files = bg_files or set()
-    canvas = CANVAS_PRESETS.get(ratio, CANVAS_PRESETS["9:16"])
+    canvas = dict(CANVAS_PRESETS.get(ratio, CANVAS_PRESETS["9:16"]))
+    if subtitle_y is not None:                 # 화면에서 정한 자막 위치 (차트 배치도 이 기준)
+        canvas["subtitle_y"] = subtitle_y
     max_sub_chars = resolve_sub_chars(max_sub_chars, ratio)   # 0 이하면 비율에 맞춰 자동
     src_width, src_height = get_video_resolution(video_path)
 
@@ -4341,6 +4349,7 @@ async def process_video(
     use_subtitle: bool = False,
     ratio: str = "9:16",
     max_sub_chars: int = MAX_SUBTITLE_CHARS,
+    sub_y: float | None = None,  # 자막 위치 (draft 값, 예: -0.1941). 없으면 화면 비율 기본값
 ):
     # POST body(JSON)로 대본 + 이어붙일 파일 목록을 받는다:
     #   {"script": "...", "append_files": ["C:/a.mp4", "C:/b.jpg"], "image_dur": 3.0}
@@ -4686,7 +4695,8 @@ async def process_video(
                                     title_text, date_text, effect_dur, bg_files,
                                     True, stroke_size, 0.6, bool(unify_place),
                                     head_trim / 1000.0, tail_trim / 1000.0, min_clip, drop_set,
-                                    cutouts, keep_ranges, broll_sections, b_log, b_sum)
+                                    cutouts, keep_ranges, broll_sections, b_log, b_sum,
+                                    sub_y if (sub_y is not None and -1.0 < sub_y < 1.0) else None)
             for ln in b_log:
                 yield f"data: {json.dumps({'step': 'draft', 'msg': ln})}\n\n"
 
