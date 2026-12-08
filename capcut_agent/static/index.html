@@ -1348,7 +1348,9 @@
       let bw = sz[0] * r, bh = sz[1] * r;
       let cx = C.w / 2, cy = C.h / 2;
       if (L.slot.full) { const k = Math.max(C.w / bw, C.h / bh); bw *= k; bh *= k; }
-      else { bw *= L.slot.scale; bh *= L.slot.scale; cx += L.slot.x_px; cy -= L.slot.y_px; }
+      // 캡컷 위치 숫자(X/Y px)는 실제 화면 픽셀의 2배 단위다
+      //   draft 값 = 숫자 ÷ 화면 크기,  실제 화면에서 움직이는 거리 = draft 값 × 화면 크기 ÷ 2
+      else { bw *= L.slot.scale; bh *= L.slot.scale; cx += L.slot.x_px / 2; cy -= L.slot.y_px / 2; }
       const col = LANE_COLORS[L.lane % LANE_COLORS.length];
       return `<div style="position:absolute; left:${(cx - bw / 2) * f}px; top:${(cy - bh / 2) * f}px;
                  width:${bw * f}px; height:${bh * f}px; z-index:${L.lane + 1};
@@ -1357,7 +1359,8 @@
                  <span style="position:absolute; left:0; top:0; background:${col}; color:#000; font-size:${W > 150 ? 11 : 8}px;
                        padding:0 3px; line-height:1.4;">${escHtml(L.name || '·')}</span></div>`;
     }).join('');
-    const subY = (C.h / 2 - C.subtitle_y * C.h) * f;                // 자막 자리
+    // 자막 자리: 컷편집 때 자막에 넣는 값(subtitle_y, draft 값)을 그대로 — 실제 거리 = 값 × 화면 높이 ÷ 2
+    const subY = (C.h / 2 - C.subtitle_y * C.h / 2) * f;
     return `<div style="position:relative; width:${W}px; height:${H}px; background:#1a1a1a; overflow:hidden;
               border:1px solid #333; border-radius:4px; flex-shrink:0;">
         ${boxes}
