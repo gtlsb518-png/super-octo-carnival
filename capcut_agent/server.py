@@ -4728,18 +4728,28 @@ def _pick_files_windows(multi: bool, title: str, filt: str) -> list[str]:
         f"$f.Title='{title}';"
         f"$f.Filter='{filt}';"
         "$f.RestoreDirectory=$true;"
-        "$owner=New-Object System.Windows.Forms.Form; $owner.TopMost=$true;"
-        "if($f.ShowDialog($owner) -eq [System.Windows.Forms.DialogResult]::OK)"
+        # 보이지 않는 맨 앞 창을 실제로 띄운 뒤 그 위에 대화상자를 연다
+        # (안 띄우면 대화상자가 브라우저 뒤에 숨어서 '안 열리는' 것처럼 보임)
+        "$owner=New-Object System.Windows.Forms.Form;"
+        "$owner.TopMost=$true; $owner.ShowInTaskbar=$false; $owner.Opacity=0;"
+        "$owner.StartPosition='CenterScreen'; $owner.Show(); $owner.Activate();"
+        "$r=$f.ShowDialog($owner); $owner.Close();"
+        "if($r -eq [System.Windows.Forms.DialogResult]::OK)"
         "{[Console]::Out.Write($f.FileNames -join \"`n\")}"
     )
     try:
         r = subprocess.run(
-            ["powershell", "-NoProfile", "-STA", "-Command", ps],
-            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=300)
-        out = (r.stdout or "").strip()
-        return [ln.strip() for ln in out.splitlines() if ln.strip()]
-    except Exception:
-        return []
+            ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-STA", "-Command", ps],
+            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=600)
+    except FileNotFoundError:
+        raise RuntimeError("파일 선택 창은 윈도우에서만 열려요 — 파일을 끌어다 놓거나 경로를 직접 넣어주세요")
+    except subprocess.TimeoutExpired:
+        raise RuntimeError("파일 선택 창이 10분 동안 닫히지 않아서 취소했어요")
+    out = (r.stdout or "").strip()
+    if r.returncode != 0 and not out:
+        err = (r.stderr or "").strip().splitlines()
+        raise RuntimeError("파일 선택 창을 못 열었어요: " + (err[-1] if err else f"코드 {r.returncode}"))
+    return [ln.strip() for ln in out.splitlines() if ln.strip()]
 
 
 _VIDEO_FILTER = "영상 파일|*.mp4;*.mov;*.avi;*.mkv;*.webm;*.m4v|모든 파일|*.*"

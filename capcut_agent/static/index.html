@@ -750,6 +750,7 @@
     if (dialogOpen) { log('파일 선택 창이 이미 열려 있습니다.', 'warn'); return; }
     dialogOpen = true;
     try {
+      log('📂 파일 선택 창을 열었어요 — 안 보이면 작업표시줄(아래)을 확인하세요', 'info');
       const res = await fetch('/api/browse');
       const data = await res.json();
       if (data.error) {
@@ -757,6 +758,8 @@
       } else if (data.path) {
         document.getElementById('video-path').value = data.path;
         onPathInput(data.path);
+      } else {
+        log('파일을 고르지 않았어요', 'info');
       }
     } catch(e) {
       log('찾아보기 실패 - 경로를 직접 입력해주세요 (' + e.message + ')', 'warn');
@@ -1512,6 +1515,7 @@
     const o = objById.get(id); if (!o || o.extraBusy) return;
     try {
       const data = await (await fetch('/api/browse-multi')).json();
+      if (data.error) log('파일 선택: ' + data.error, 'warn');
       extraAdd(o, data.files || []);
     } catch (e) { log('파일 선택 실패: ' + e.message, 'err'); }
   }
@@ -1584,6 +1588,7 @@
     if (!o || o.busy) return;
     try {
       const data = await (await fetch('/api/browse-multi')).json();
+      if (data.error) log('파일 선택: ' + data.error, 'warn');
       brollAdd(o, data.files || []); drawBroll();
     } catch (e) { log('파일 선택 실패: ' + e.message, 'err'); }
   }
@@ -1620,6 +1625,7 @@
   async function brollPickAll() {
     try {
       const data = await (await fetch('/api/browse-multi')).json();
+      if (data.error) log('파일 선택: ' + data.error, 'warn');
       if ((data.files || []).length) assignByNumber(data.files);
     } catch (e) { log('파일 선택 실패: ' + e.message, 'err'); }
   }
