@@ -1299,7 +1299,7 @@
     if (!isChartItem(o, sym)) return '';
     return `<label style="display:inline-flex; gap:4px; align-items:center; font-size:11px; color:var(--muted); cursor:pointer;"
                title="캡컷 '흐리게' 동영상 효과를 차트 클립에 넣어요 (흐림 0.5)">
-      <input type="checkbox" ${o.blur !== false ? 'checked' : ''} onchange="setBlur(${o.id}, this.checked)" style="accent-color:var(--accent);" />흐리게</label>`;
+      <input type="checkbox" ${o.blur ? 'checked' : ''} onchange="setBlur(${o.id}, this.checked)" style="accent-color:var(--accent);" />흐리게</label>`;
   }
   function setBlur(id, v) { const o = objById.get(id); if (o) { o.blur = v; drawBroll(); } }
 
@@ -1762,7 +1762,7 @@
   let saveTimer = null, restoring = false;
   function packObj(o) {
     return {no: o.no ?? null, key: o.key ?? null, place: o.place, bg: o.bg, files: o.files, showAll: !!o.showAll,
-            blur: o.blur !== false,
+            blurOn: !!o.blur,
             cut: o.cut || {}, extras: (o.extras || []).map(packObj)};
   }
   function saveWorkSoon() {
@@ -1783,7 +1783,7 @@
   }
   function unpackObj(d) {
     const o = reg({no: d.no, key: d.key ?? undefined, place: d.place || 'auto', bg: d.bg || 'none',
-                   files: d.files || [], busy: 0, cut: d.cut || {}, showAll: !!d.showAll, blur: d.blur !== false});
+                   files: d.files || [], busy: 0, cut: d.cut || {}, showAll: !!d.showAll, blur: !!d.blurOn});   // 흐리게는 눌렀을 때만 (예전 저장분의 자동 켬은 무시)
     if (o.key === undefined) delete o.key;
     o.extras = (d.extras || []).map(unpackObj);
     return o;
@@ -1864,7 +1864,7 @@
 
   function brollPayload() {
     return brollModel.map(b => ({items: b.items.map(i => ({
-      place: i.obj.place, bg: i.obj.bg, files: i.obj.files, blur: i.obj.blur !== false,
+      place: i.obj.place, bg: i.obj.bg, files: i.obj.files, blur: !!i.obj.blur,
       extras: (i.obj.extras || []).map(e => ({place: e.place, bg: e.bg, files: e.files})),
     }))}));
   }
