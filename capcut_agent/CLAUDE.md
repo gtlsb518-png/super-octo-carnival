@@ -438,6 +438,9 @@ draft 에 적은 이미지 가로·세로가 실제 표시 크기와 다르면 �
 
 ## 편집 끝난 캡컷 프로젝트에 자료 넣기 (2026-12 사용자 요청)
 
+- **컷편집(▶ 실행)에는 [ ] 자료를 기본으로 안 넣는다** (사용자 보고 2026-12: '컷편집에 자료 같이 올라갔는데').
+  체크 `broll-in-cut`(브라우저에 기억)을 켤 때만 예전처럼 같이 넣음. 끄면 payload `broll: []`.
+
 "처음부터 자료 들어가니까 컷편집이 힘들다" → 컷편집·자막은 먼저, 캡컷에서 편집 끝낸 뒤 자료만 넣기.
 - 화면: 자료 칸 아래 '🎬 편집 끝난 캡컷 프로젝트에 자료 넣기' — 프로젝트 목록(`/api/capcut-projects`,
   USERPROFILE/AppData/Local/CapCut/User Data/Projects/com.lveditor.draft) → [자료 넣기](`/api/apply-broll`) / [↩ 되돌리기](`/api/restore-broll`).

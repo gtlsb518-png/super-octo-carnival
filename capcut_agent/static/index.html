@@ -475,6 +475,13 @@
       <div id="broll-box"></div>
       <div id="broll-unmatched"></div>
 
+      <!-- 컷편집할 때 자료도 같이 넣을지 (기본 끔: 컷편집 먼저 → 편집 끝난 프로젝트에 자료 넣기) -->
+      <label style="display:flex; gap:6px; align-items:center; margin-top:14px; font-size:12px; color:var(--muted); cursor:pointer;">
+        <input type="checkbox" id="broll-in-cut" style="accent-color:var(--accent);"
+          onchange="try{localStorage.setItem('broll-in-cut', this.checked ? '1' : '0')}catch(e){}" />
+        컷편집(▶ 실행)할 때 위 [ ] 자료도 같이 넣기 <span style="opacity:.75;">— 끄면 컷편집·자막만 만들고, 자료는 아래 [자료 넣기]로 따로 넣어요</span>
+      </label>
+
       <!-- 편집 끝난 캡컷 프로젝트에 자료 넣기 -->
       <div style="margin-top:16px; border:1px solid #1e3a8a; border-radius:var(--radius); padding:12px 14px; background:#0b1220;">
         <div style="font-size:13px; color:#93c5fd; font-weight:bold;">🎬 편집 끝난 캡컷 프로젝트에 자료 넣기</div>
@@ -824,7 +831,10 @@
     }
 
     // [ ] 자료는 자막 시간에 맞춰 넣는다 → 자막이 꺼져 있으면 자료가 하나도 안 들어간다
-    const nBroll = brollPayload().reduce((a, b) => a + b.items.reduce((x, i) => x + i.files.length + i.extras.length, 0), 0);
+    const brollInCut = chk('broll-in-cut', false);
+    if (!brollInCut && brollPayload().some(b => b.items.some(i => i.files.length || i.extras.length)))
+      log('ℹ [ ] 자료는 이번 컷편집에 넣지 않아요 — 캡컷에서 편집 끝나면 아래 [자료 넣기]로 넣으세요', 'info');
+    const nBroll = !brollInCut ? 0 : brollPayload().reduce((a, b) => a + b.items.reduce((x, i) => x + i.files.length + i.extras.length, 0), 0);
     if (nBroll && !chk('use-subtitle', false)) {
       if (confirm(`[ ] 자료 ${nBroll}개는 자막 시간에 맞춰 들어가요.\n자막 생성(Whisper)이 꺼져 있어서 지금은 자료가 들어가지 않아요.\n\n[확인] 자막 생성을 켜고 진행\n[취소] 자료 없이 진행`)) {
         document.getElementById('use-subtitle').checked = true;
@@ -889,7 +899,7 @@
     const unifyPlace = chk('unify-place', true);
 
     xhr.send(JSON.stringify({
-      script, broll: brollPayload(), append_files: appendFiles, image_dur: imageDur,
+      script, broll: brollInCut ? brollPayload() : [], append_files: appendFiles, image_dur: imageDur,
       title, date: dateTxt, effect_dur: effDur,
       bg_files: [...bgFiles], stroke_size: strokeSize, unify_place: unifyPlace
     }));
@@ -1350,6 +1360,7 @@
   function saveSubY() { try { localStorage.setItem('sub-y', document.getElementById('sub-y').value); } catch (e) {} }
   (function initSubY() {
     try { const v = localStorage.getItem('sub-y'); if (v !== null) document.getElementById('sub-y').value = v; } catch (e) {}
+    try { document.getElementById('broll-in-cut').checked = localStorage.getItem('broll-in-cut') === '1'; } catch (e) {}
   })();
 
   // 차트 여러 개 자동 배치 — 서버 chart_multi_place 와 같은 계산
