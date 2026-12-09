@@ -55,8 +55,10 @@
       margin: 0 auto;
       padding: 40px 32px;
       display: grid;
+      grid-template-columns: minmax(0, 1fr);   /* 긴 한 줄 글자(괄호 문장·파일 이름)가 화면 폭을 늘리지 않게 */
       gap: 24px;
     }
+    main > * { min-width: 0; }
 
     /* ── 카드 ── */
     .card {
@@ -1144,7 +1146,7 @@
            style="width:56px; height:56px; object-fit:${pv ? 'contain' : 'cover'}; border-radius:4px; cursor:zoom-in; ${pv ? CHECKER : 'background:#000;'}" />
       ${busy ? '<span style="font-size:11px; color:var(--warn);">배경 지우는 중…</span>' : ''}
       ${o && o.cutErr && o.bg !== 'none' && isImg(p) && !pv ? `<span style="font-size:11px; color:var(--danger);">${escHtml(o.cutErr)}</span>` : ''}
-      <span style="flex:1; color:var(--text); overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${escHtml(nm)}</span>
+      <span style="flex:1; color:var(--text); min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${escHtml(nm)}</span>
       <button class="btn btn-ghost" style="padding:2px 8px; font-size:11px;" onclick="${onRemove}">✕</button>
     </div>`;
   }
@@ -1219,7 +1221,7 @@
           <div style="display:flex; gap:10px; align-items:center; flex-wrap:wrap; font-size:12px;">
             ${o.no != null ? `<strong style="color:var(--accent);">${o.no}.</strong>` : ''}
             ${o.no != null && seen[o.no] > 1 ? `<span style="color:var(--danger);">⚠ ${o.no}번이 대본에 ${seen[o.no]}번 나와요 — 번호를 고쳐주세요</span>` : ''}
-            <span style="flex:1; min-width:120px; color:var(--muted); overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">
+            <span style="flex:1; min-width:120px; color:var(--muted); min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">
               ${many ? `${ii + 1}번째 줄 · ` : ''}${it.keyword ? `자료: <span style="color:#fbbf24;">${escHtml(it.keyword)}</span> · ` : ''}${escHtml(it.text.trim())}
               ${noText ? `<span style="color:var(--warn);">⚠ 번호 뒤에 문장이 없어요 — 괄호가 번호와 문장 사이에서 잘렸는지 확인 (✂ 버튼으로 다시 만들기)</span>` : ''}</span>
             ${bgSelect(bi, ii, o)}
@@ -1246,7 +1248,7 @@
         <div style="flex:1; min-width:0;">
           <div style="display:flex; gap:10px; align-items:center; font-size:12px;">
             <strong style="color:var(--accent); white-space:nowrap;">${head}</strong>
-            <span style="flex:1; color:var(--text); overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">[${escHtml(b.clean.trim())}]</span>
+            <span style="flex:1; color:var(--text); min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">[${escHtml(b.clean.trim())}]</span>
           </div>
           ${rows}
         </div>
