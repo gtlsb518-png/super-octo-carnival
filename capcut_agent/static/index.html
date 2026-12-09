@@ -472,6 +472,25 @@
       </div>
       <div id="broll-box"></div>
       <div id="broll-unmatched"></div>
+
+      <!-- 편집 끝난 캡컷 프로젝트에 자료 넣기 -->
+      <div style="margin-top:16px; border:1px solid #1e3a8a; border-radius:var(--radius); padding:12px 14px; background:#0b1220;">
+        <div style="font-size:13px; color:#93c5fd; font-weight:bold;">🎬 편집 끝난 캡컷 프로젝트에 자료 넣기</div>
+        <div style="font-size:11px; color:var(--muted); margin:4px 0 10px; line-height:1.6;">
+          컷편집·자막 수정을 캡컷에서 다 끝낸 뒤, 프로젝트를 고르고 [자료 넣기] — 그 프로젝트 자막 위치·시간 기준으로 위 칸의 자료가 들어갑니다.
+          다시 누르면 예전에 넣은 자료만 바꿔 넣고, 캡컷에서 직접 넣은 건 그대로예요. <b style="color:var(--warn);">캡컷은 꺼 두고 누르세요.</b>
+        </div>
+        <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
+          <select id="cc-project" onchange="try{localStorage.setItem('cc-project', this.value)}catch(e){}"
+            style="flex:1; min-width:240px; background:#000; color:var(--text); border:1px solid var(--border);
+                   border-radius:var(--radius); font-family:var(--mono); font-size:12px; padding:6px 8px;">
+            <option value="">프로젝트 목록 불러오는 중…</option></select>
+          <button class="btn btn-ghost" style="padding:5px 10px; font-size:11px;" onclick="loadProjects()">🔄 목록</button>
+          <button class="btn btn-primary" id="apply-btn" style="padding:6px 14px; font-size:12px;" onclick="applyBroll()">자료 넣기</button>
+          <button class="btn btn-ghost" style="padding:6px 12px; font-size:12px;" onclick="restoreBroll()">↩ 되돌리기</button>
+        </div>
+        <div id="apply-result" style="margin-top:8px;"></div>
+      </div>
     </div>
   </div>
 
@@ -900,8 +919,8 @@
   }
 
   // ── 자료 결과 요약표 (빠진 자료는 맨 위에) ─────────────────
-  function renderBrollResult(rows) {
-    const box = document.getElementById('broll-result');
+  function renderBrollResult(rows, boxId) {
+    const box = document.getElementById(boxId || 'broll-result');
     if (!rows) { box.innerHTML = ''; return; }
     const warns = rows.filter(r => r.warn), ok = rows.filter(r => !r.warn);
     const fmt = t => { const m = Math.floor(t / 60), s = (t % 60).toFixed(1); return m ? `${m}:${s.padStart(4, '0')}` : `${s}초`; };
@@ -1786,6 +1805,55 @@
     log('새로 시작합니다', 'info');
   }
 
+  // ── 편집 끝난 캡컷 프로젝트에 자료 넣기 ─────────────────────
+  async function loadProjects() {
+    const sel = document.getElementById('cc-project');
+    try {
+      const d = await (await fetch('/api/capcut-projects')).json();
+      if (!d.projects.length) { sel.innerHTML = `<option value="">캡컷 프로젝트가 없어요 (${escHtml(d.error || d.root)})</option>`; return; }
+      let keep = ''; try { keep = localStorage.getItem('cc-project') || ''; } catch (e) {}
+      sel.innerHTML = d.projects.map(p => {
+        const dur = p.duration ? `${Math.floor(p.duration / 60)}:${String(Math.round(p.duration % 60)).padStart(2, '0')}` : '';
+        const when = new Date(p.mtime * 1000).toLocaleString();
+        return `<option value="${escHtml(p.name)}" ${p.name === keep ? 'selected' : ''}>${escHtml(p.name)}  ·  ${dur}  ·  ${when} 수정${p.has_backup ? '  · 되돌리기 가능' : ''}</option>`;
+      }).join('');
+    } catch (e) { sel.innerHTML = '<option value="">목록을 못 불러왔어요 — 프로그램(서버)이 켜져 있는지 확인</option>'; }
+  }
+
+  async function applyBroll() {
+    const project = document.getElementById('cc-project').value;
+    if (!project) { log('캡컷 프로젝트를 먼저 고르세요', 'warn'); return; }
+    if (!brollPayload().some(b => b.items.some(i => i.files.length || i.extras.length))) { log('넣을 자료가 없어요 — 대본 [ ] 칸에 파일을 넣어주세요', 'warn'); return; }
+    if (!confirm(`'${project}' 프로젝트에 자료를 넣을까요?\n\n캡컷이 꺼져 있어야 해요. (켜져 있으면 캡컷이 다시 덮어쓸 수 있어요)\n넣기 전 상태는 자동으로 백업돼요.`)) return;
+    const btn = document.getElementById('apply-btn'); btn.disabled = true; btn.textContent = '넣는 중…';
+    log(`'${project}'에 자료 넣는 중... (배경제거가 있으면 시간이 걸려요)`, 'info');
+    try {
+      const r = await (await fetch('/api/apply-broll', {method: 'POST', headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({project, script: document.getElementById('script-text').value, broll: brollPayload(),
+          effect_dur: extrasOn() && chk('use-effects', true) ? num('effect-dur', 0.4) : 0,
+          stroke_size: num('stroke-size', 15) / 100})})).json();
+      if (!r.success) { log('⚠ ' + (r.msg || r.detail || '자료 넣기 실패'), 'warn'); return; }
+      (r.logs || []).filter(l => l.startsWith('⚠')).forEach(l => log(l, 'warn'));
+      log(`✅ '${r.project}'에 자료 ${r.placed}개 넣었어요` + (r.removed_tracks ? ` (예전에 넣은 자료 줄 ${r.removed_tracks}개는 바꿈)` : '') + ' — 캡컷을 다시 열어 확인하세요', 'ok');
+      renderBrollResult(r.broll, 'apply-result');
+      loadProjects();
+    } catch (e) { log('자료 넣기 오류: ' + e.message, 'err'); }
+    finally { btn.disabled = false; btn.textContent = '자료 넣기'; }
+  }
+
+  async function restoreBroll() {
+    const project = document.getElementById('cc-project').value;
+    if (!project) { log('캡컷 프로젝트를 먼저 고르세요', 'warn'); return; }
+    if (!confirm(`'${project}'을(를) 마지막으로 자료 넣기 전 상태로 되돌릴까요?\n(캡컷은 꺼 두세요)`)) return;
+    try {
+      const r = await (await fetch('/api/restore-broll', {method: 'POST', headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({project})})).json();
+      log((r.success ? '↩ ' : '⚠ ') + r.msg + (r.success && r.left ? ` (더 되돌릴 수 있는 백업 ${r.left}개)` : ''), r.success ? 'ok' : 'warn');
+      document.getElementById('apply-result').innerHTML = '';
+      loadProjects();
+    } catch (e) { log('되돌리기 오류: ' + e.message, 'err'); }
+  }
+
   function brollPayload() {
     return brollModel.map(b => ({items: b.items.map(i => ({
       place: i.obj.place, bg: i.obj.bg, files: i.obj.files, blur: i.obj.blur !== false,
@@ -2002,6 +2070,7 @@
   log('영상 파일 경로를 입력하거나 드래그하세요', 'info');
   log('자료 파일만 넣을 때는 경로를 비워둔 채 📁 파일 여러 개 선택 → 🎬 자료만으로 draft 생성', 'info');
   restoreWork();     // 지난 작업(대본·자료 칸) 불러오기
+  loadProjects();    // 캡컷 프로젝트 목록
 </script>
 </body>
 </html>

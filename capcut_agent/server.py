@@ -4905,6 +4905,262 @@ async def build_sequence(request: Request):
                          "draft_name": name, "count": len(placed), "order": placed})
 
 
+# ══════════════════════════════════════════════════════════
+# 편집 끝난 캡컷 프로젝트에 자료 넣기 (사용자 요청 2026-12:
+#   "처음부터 자료 들어가니까 컷편집이 힘들다 → 편집 끝난 프로젝트에 자료만 넣기")
+#   - 그 프로젝트의 자막(글자·시간)으로 괄호 문장을 찾아 자료를 넣는다
+#   - 프로그램이 넣은 자료 줄은 이름(AGENT_TRACK_NAME)으로 표시 → 다시 넣으면 그 줄만 지우고 새로
+#   - 직접 넣은 다른 것은 건드리지 않는다. 넣기 전에 원본을 outputs/backups 에 백업
+# ══════════════════════════════════════════════════════════
+AGENT_TRACK_NAME = "CapCut Agent 자료"
+BACKUP_DIR = OUTPUT_DIR / "backups"
+
+
+def capcut_projects_root() -> Path:
+    return Path(os.environ.get("USERPROFILE", "")) / "AppData" / "Local" / "CapCut" / \
+        "User Data" / "Projects" / "com.lveditor.draft"
+
+
+def _project_dir(name: str) -> Path:
+    if not name or "/" in name or "\\" in name or name in (".", ".."):
+        raise HTTPException(400, "프로젝트 이름이 올바르지 않습니다.")
+    d = capcut_projects_root() / name
+    if not (d / "draft_content.json").exists():
+        raise HTTPException(404, f"캡컷 프로젝트를 찾을 수 없습니다: {name}")
+    return d
+
+
+def _project_draft_files(proj: Path) -> list[Path]:
+    """고칠 draft 파일들: 맨 위 draft_content.json + 같은 타임라인(id)의 사본(Timelines/… 안)."""
+    main = proj / "draft_content.json"
+    out = [main]
+    try:
+        tid = json.loads(main.read_text(encoding="utf-8")).get("id")
+        for p in proj.rglob("draft_content.json"):
+            if p != main:
+                try:
+                    if json.loads(p.read_text(encoding="utf-8")).get("id") == tid:
+                        out.append(p)
+                except Exception:
+                    pass
+    except Exception:
+        pass
+    return out
+
+
+def _draft_text_chunks(dc: dict) -> tuple[list[dict], float | None]:
+    """프로젝트 자막 → [{start_us, end_us, text}] 와 자막 y 위치 (자막이 제일 많은 텍스트 줄 기준)."""
+    texts = {m["id"]: m for m in dc.get("materials", {}).get("texts", [])}
+    best = None
+    for t in dc.get("tracks", []):
+        if t.get("type") == "text" and (best is None or len(t["segments"]) > len(best["segments"])):
+            best = t
+    if not best:
+        return [], None
+    chunks, ys = [], []
+    for sg in best["segments"]:
+        m = texts.get(sg.get("material_id"))
+        if not m:
+            continue
+        try:
+            txt = json.loads(m.get("content") or "{}").get("text", "")
+        except Exception:
+            txt = m.get("text", "") or ""
+        tt = sg["target_timerange"]
+        if txt.strip():
+            chunks.append({"start_us": tt["start"], "end_us": tt["start"] + tt["duration"], "text": txt})
+        ys.append(round(sg.get("clip", {}).get("transform", {}).get("y", 0.0), 4))
+    chunks.sort(key=lambda c: c["start_us"])
+    sub_y = max(set(ys), key=ys.count) if ys else None
+    return chunks, sub_y
+
+
+def _draft_main_ranges(dc: dict) -> list[tuple[float, float, int, int]]:
+    """메인 영상 줄(첫 번째 영상 줄)의 컷 클립 → expand_to_clips 용 (타임라인 시간만 씀)."""
+    for t in dc.get("tracks", []):
+        if t.get("type") == "video":
+            return [(0.0, 0.0, s["target_timerange"]["start"],
+                     s["target_timerange"]["start"] + s["target_timerange"]["duration"])
+                    for s in sorted(t["segments"], key=lambda s: s["target_timerange"]["start"])]
+    return []
+
+
+def _strip_agent_tracks(dc: dict) -> int:
+    """예전에 프로그램이 넣은 자료 줄과 그 재료만 지운다 (다른 데서 쓰는 재료는 남김)."""
+    gone = [t for t in dc["tracks"] if t.get("name") == AGENT_TRACK_NAME]
+    if not gone:
+        return 0
+    dc["tracks"] = [t for t in dc["tracks"] if t.get("name") != AGENT_TRACK_NAME]
+    ids = set()
+    for t in gone:
+        for sg in t["segments"]:
+            ids.add(sg.get("material_id"))
+            ids.update(sg.get("extra_material_refs") or [])
+    still = set()
+    for t in dc["tracks"]:
+        for sg in t["segments"]:
+            still.add(sg.get("material_id"))
+            still.update(sg.get("extra_material_refs") or [])
+    mats = dc.get("materials", {})
+    for key in ("videos", "video_effects", "material_animations"):
+        if isinstance(mats.get(key), list):
+            mats[key] = [m for m in mats[key] if m.get("id") not in ids or m.get("id") in still]
+    return len(gone)
+
+
+def _broll_sections_from(broll_in: list, brackets: list[dict]) -> list[dict]:
+    """화면에서 보낸 칸 정보 + 대본 괄호 → build_broll_overlays 입력 (처리하기 화면과 같은 규칙)."""
+    out = []
+    for i, br in enumerate(brackets):
+        got = broll_in[i] if i < len(broll_in) and isinstance(broll_in[i], dict) else {}
+        got_items = got.get("items") or ([{"place": got.get("place", "auto"),
+                                           "files": got.get("files") or []}] if got else [])
+        items = []
+        for k, it in enumerate(br["items"]):
+            g = got_items[k] if k < len(got_items) and isinstance(got_items[k], dict) else {}
+            bg = g.get("bg") if g.get("bg") in ("cut", "cut_stroke") else "none"
+            extras = [{"place": e.get("place", "auto"),
+                       "bg": e.get("bg") if e.get("bg") in ("cut", "cut_stroke") else "none",
+                       "files": [f for f in e["files"] if f][:1]}
+                      for e in (g.get("extras") or []) if isinstance(e, dict) and e.get("files")]
+            items.append({**it, "place": g.get("place", "auto"), "bg": bg, "blur": bool(g.get("blur")),
+                          "files": [f for f in (g.get("files") or []) if f], "extras": extras})
+        if any(it["files"] or it["extras"] for it in items):
+            out.append({"span": br["span"], "no": i + 1, "items": items})
+    return out
+
+
+@app.get("/api/capcut-projects")
+async def capcut_projects():
+    """캡컷 프로젝트 목록 (최근에 고친 것부터)."""
+    root = capcut_projects_root()
+    if not root.exists():
+        return JSONResponse({"root": str(root), "projects": [], "error": "캡컷 프로젝트 폴더를 찾을 수 없습니다"})
+    rows = []
+    for d in root.iterdir():
+        f = d / "draft_content.json"
+        if d.is_dir() and f.exists():
+            dur = 0
+            try:
+                meta = json.loads((d / "draft_meta_info.json").read_text(encoding="utf-8"))
+                dur = int(meta.get("tm_duration") or 0)
+            except Exception:
+                pass
+            bdir = BACKUP_DIR / d.name
+            rows.append({"name": d.name, "mtime": f.stat().st_mtime, "duration": dur / 1e6,
+                         "has_backup": bdir.exists() and any(bdir.iterdir())})
+    rows.sort(key=lambda r: -r["mtime"])
+    return JSONResponse({"root": str(root), "projects": rows[:80]})
+
+
+@app.post("/api/apply-broll")
+async def apply_broll(request: Request):
+    """편집 끝난 캡컷 프로젝트에 대본 [ ] 자료를 넣는다 (캡컷은 꺼 둔 상태로)."""
+    body = json.loads((await request.body()).decode("utf-8") or "{}")
+    proj = _project_dir(body.get("project", ""))
+    script_text, brackets = parse_broll_script((body.get("script") or "").strip())
+    sections = _broll_sections_from(body.get("broll") or [], brackets)
+    if not sections:
+        return JSONResponse({"success": False, "msg": "넣을 자료가 없어요 — 대본 [ ] 칸에 파일을 넣어주세요"})
+    effect_dur = float(body.get("effect_dur") or 0)
+    stroke_size = float(body.get("stroke_size") or 0.15)
+    files = _project_draft_files(proj)
+    dc = json.loads(files[0].read_text(encoding="utf-8"))
+
+    chunks, sub_y = _draft_text_chunks(dc)
+    if not chunks:
+        return JSONResponse({"success": False, "msg": "이 프로젝트에 자막이 없어서 자료 자리를 찾을 수 없어요"})
+
+    # 배경제거 (고른 이미지만)
+    cutouts: dict[str, str] = {}
+    b_cut: dict[bool, list[Path]] = {False: [], True: []}
+    for sec in sections:
+        for it in [x for i0 in sec["items"] for x in [i0] + i0.get("extras", [])]:
+            if it.get("bg") in ("cut", "cut_stroke"):
+                for f in it["files"]:
+                    fp = Path(f)
+                    if fp.suffix.lower() in IMAGE_EXTS and fp.exists():
+                        b_cut[it["bg"] == "cut_stroke"].append(fp)
+    logs: list[str] = []
+    if b_cut[False] or b_cut[True]:
+        loop = asyncio.get_event_loop()
+        ok, msg = await loop.run_in_executor(None, ensure_rembg)
+        if ok:
+            for with_stroke, flist in b_cut.items():
+                if flist:
+                    cutouts.update(await loop.run_in_executor(
+                        None, build_cutouts, flist, CUTOUT_DIR, with_stroke, stroke_size, None))
+        else:
+            logs.append(f"⚠ 배경제거 준비 실패: {msg} → 원본 그대로")
+
+    cc = dc.get("canvas_config", {})
+    canvas = {"width": cc.get("width", 1080), "height": cc.get("height", 1920),
+              "subtitle_y": sub_y if sub_y is not None else -0.1941}
+    times = locate_script_spans(script_text, [tuple(s["span"]) for s in sections], chunks)
+    times = expand_to_clips(times, _draft_main_ranges(dc))
+    item_starts = []
+    for sec, tm in zip(sections, times):
+        later = [(it["start"], sec["span"][1]) for it in sec["items"][1:]]
+        found = locate_script_spans(script_text, later, chunks, precise_start=True) if later and tm else []
+        item_starts.append([tm[0] if tm else None] + [x[0] if x else None for x in found])
+
+    removed = _strip_agent_tracks(dc)
+    summary: list[dict] = []
+    mats, tracks, b_logs = build_broll_overlays(sections, times, canvas, int(dc.get("duration", 0)),
+                                                cutouts, item_starts, summary)
+    logs.extend(b_logs)
+    m = dc.setdefault("materials", {})
+    m.setdefault("videos", []).extend(x for x in mats if x.get("type") != "video_effect")
+    m.setdefault("video_effects", []).extend(x for x in mats if x.get("type") == "video_effect")
+    segs = sorted((sg for tr in tracks for sg in tr), key=lambda sg: sg["target_timerange"]["start"])
+    m.setdefault("material_animations", []).extend(assign_random_effects(segs, effect_dur, proj.name))
+    # 메인 영상 줄 바로 위에 넣는다 (직접 넣은 다른 자료·제목은 그 위에 그대로)
+    main_i = next((i for i, t in enumerate(dc["tracks"]) if t.get("type") == "video"), -1)
+    new_tracks = [{"attribute": 0, "flag": 2, "id": str(uuid.uuid4()).upper(), "is_default_name": False,
+                   "name": AGENT_TRACK_NAME, "segments": tr, "type": "video"} for tr in tracks if tr]
+    dc["tracks"][main_i + 1:main_i + 1] = new_tracks
+
+    # 백업 → 저장
+    # 백업 폴더 이름은 겹치지 않게 (같은 초에 두 번 넣어도 원본 백업이 덮이지 않도록)
+    stamp = time.strftime("%Y%m%d_%H%M%S") + f"_{int(time.time() * 1000) % 1000:03d}"
+    bdir = BACKUP_DIR / proj.name / stamp
+    k = 1
+    while bdir.exists():
+        bdir = BACKUP_DIR / proj.name / f"{stamp}_{k}"
+        k += 1
+    for f in files:
+        dst = bdir / f.relative_to(proj)
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(f, dst)
+    out = json.dumps(dc, ensure_ascii=False, separators=(",", ":"))
+    for f in files:
+        tmp = f.with_name(f.name + ".agent_tmp")
+        tmp.write_text(out, encoding="utf-8")
+        tmp.replace(f)
+    n = sum(1 for x in summary if not x.get("warn"))
+    return JSONResponse({"success": True, "project": proj.name, "placed": n, "removed_tracks": removed,
+                         "files": len(files), "backup": str(bdir), "broll": summary, "logs": logs,
+                         "subtitle_y": sub_y})
+
+
+@app.post("/api/restore-broll")
+async def restore_broll(request: Request):
+    """마지막으로 자료 넣기 전 상태로 되돌린다 (가장 최근 백업)."""
+    body = json.loads((await request.body()).decode("utf-8") or "{}")
+    proj = _project_dir(body.get("project", ""))
+    broot = BACKUP_DIR / proj.name
+    backs = sorted([d for d in broot.iterdir() if d.is_dir()]) if broot.exists() else []
+    if not backs:
+        return JSONResponse({"success": False, "msg": "되돌릴 백업이 없어요"})
+    last = backs[-1]
+    for f in last.rglob("draft_content.json"):
+        dst = proj / f.relative_to(last)
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(f, dst)
+    shutil.rmtree(last)            # 한 번 되돌린 백업은 지운다 (또 누르면 그 전 백업으로)
+    return JSONResponse({"success": True, "msg": f"{last.name} 백업으로 되돌렸어요", "left": len(backs) - 1})
+
+
 @app.post("/api/copy-to-capcut/{draft_name}")
 async def copy_to_capcut(draft_name: str):
     capcut_dir = Path(os.environ.get("USERPROFILE", "")) / \
