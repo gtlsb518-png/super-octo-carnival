@@ -417,10 +417,13 @@ def run_broll_numbers():
         ([i["keyword"] for i in it2] == ["영업이익", "A"], "찾기 표시 말"),
         (brs[2]["items"][0]["no"] is None, "소수점은 번호로 안 봄"),
         (tracks == [], "파일 없으면 아무것도 안 넣음"),
-        # 차트 여러 개 자동 배치: 사용자 캡컷 작업(7개 중 1번 = 43% / X -432 / Y -723)과 같게, 청록 선 안쪽
-        (abs(S.chart_multi_place([(1080, 1490)] * 7)[0]["x_px"] + 432) < 8
-         and abs(S.chart_multi_place([(1080, 1490)] * 7)[0]["y_px"] + 723) < 8
-         and abs(S.chart_multi_place([(1080, 1490)] * 7)[0]["scale"] - 0.43) < 0.01, "차트 7개 1번 위치"),
+        # 차트 여러 개 자동 배치: 첫 차트 = 43% / X -284 / Y -741 (사용자 지정, 2~12개 모두), 청록 선 안쪽
+        (all(abs(S.chart_multi_place([(1080, 1490)] * n)[0]["x_px"] + 284) < 3
+             and abs(S.chart_multi_place([(1080, 1490)] * n)[0]["y_px"] + 741) < 3
+             and abs(S.chart_multi_place([(1080, 1490)] * n)[0]["scale"] - 0.43) < 0.01
+             for n in range(2, 13)), "차트 2~12개 1번 위치"),
+        (all(abs(max(l["x_px"] for l in S.chart_multi_place([(1080, 1490)] * n)) - 284) < 3
+             for n in range(3, 13)), "줄 끝 차트 X +284 (좌우 대칭)"),
         (all(40 <= 540 + l["x_px"] / 2 - 1084 * l["scale"] / 2 and 540 + l["x_px"] / 2 + 1084 * l["scale"] / 2 <= 1040
              for n in range(1, 13) for l in S.chart_multi_place([(1080, 1490)] * n)), "1~12개 모두 청록 선 안"),
         # 실제 검색기 대본(사용자 제공): !말! 표시, 괄호 끝 번호

@@ -3054,8 +3054,12 @@ CHART_SUB_BAND = (1086, 1209)        # 사용자 프로젝트 자막 자리 (y -
 CHART_ROW_TOPS = [1000, 1228]        # 1줄: 자막 위로 종목명·가격 / 2줄: 자막 바로 아래
 # 줄마다 왼쪽 시작 ~ 오른쪽 끝 — 모든 줄 같게 (사용자: "2번째 줄은 너무 좁혔어", "12개는 4개 똑같이")
 #   (프로젝트 원래 2줄은 148~908 로 안쪽에 들여 있었음)
-CHART_ROW_SPANS = [(91, 989), (91, 989), (91, 989)]
-CHART_MIN_STEP = 110                 # 옆 차트와 이만큼은 어긋나야 종목명이 보인다
+#   사용자 지정 (2026-12): 첫 차트 = 캡컷 X -284 / Y -741 (43%)
+#     → 실제 왼쪽 165.5px, 위 1009px. 줄 끝은 좌우 대칭(X +284 = 오른쪽 914.5px)
+CHART_FIRST_X = -284                 # 캡컷 위치 숫자
+CHART_FIRST_TOP_FROM_SUB = 137       # 1줄 위 끝 = 자막 중심 − 137px (Y -741 일 때, 세로 캡처 43%)
+CHART_ROW_SPANS = [(540 + CHART_FIRST_X / 2 - CHART_W / 2, 540 - CHART_FIRST_X / 2 + CHART_W / 2)] * 3
+CHART_MIN_STEP = 90                  # 한 줄 4개(749px 안)여도 43% 그대로 — 간격 약 95px
 CHART_STAGGER_US = 333_333           # 1/3초
 
 
@@ -3099,7 +3103,7 @@ def chart_multi_place(sizes: list[tuple[int, int]], canvas: dict | None = None) 
     if n == 1:
         rows_n = 1
     per = [n // rows_n + (1 if i < n % rows_n else 0) for i in range(rows_n)]
-    cw = CHART_W if rows_n < 3 else 400
+    cw = CHART_W                            # 첫 차트 43% 고정 (12개도 같은 크기)
     # 한 줄에 많으면 종목명이 보일 만큼 폭을 줄인다
     for k, (lo, hi) in zip(per, CHART_ROW_SPANS):
         if k > 1:
@@ -3113,14 +3117,14 @@ def chart_multi_place(sizes: list[tuple[int, int]], canvas: dict | None = None) 
     # 자막 위치 기준: 1줄은 종목명·가격이 자막 바로 위, 2줄은 자막 바로 아래
     #   (사용자 프로젝트: 자막 중심 1146px → 1줄 위 1000, 2줄 위 1228)
     sub_c = H / 2 - canvas.get("subtitle_y", -0.1941) * H / 2
-    tops = [round(sub_c - 146), round(sub_c + 82)]
+    tops = [round(sub_c - CHART_FIRST_TOP_FROM_SUB), round(sub_c + 82)]
     if rows_n == 3:
         tops.append(tops[1] + CHART_HEADER_H + 30)
     out, i = [], 0
     for r, k in enumerate(per):
         lo, hi = CHART_ROW_SPANS[min(r, len(CHART_ROW_SPANS) - 1)]
         if k == 1:
-            lefts = [(lo + hi - cw) / 2]
+            lefts = [lo]                       # 한 줄에 하나면 첫 자리(왼쪽 시작)에
         else:
             step = (hi - cw - lo) / (k - 1)
             lefts = [lo + step * j for j in range(k)]
@@ -4812,6 +4816,7 @@ async def get_slots(ratio: str = "9:16"):
         "slots": BROLL_SLOTS,
         "multi": {str(n): chart_multi_layout(n) for n in range(2, 9)},
         "chart": {"w": CHART_W, "safe": CHART_SAFE, "header_h": CHART_HEADER_H, "sub_band": CHART_SUB_BAND,
+                  "first_top": CHART_FIRST_TOP_FROM_SUB,
                   "spans": CHART_ROW_SPANS, "min_step": CHART_MIN_STEP, "max": CHART_MULTI_MAX},
         "kind_slots": BROLL_KIND_SLOTS,
     })

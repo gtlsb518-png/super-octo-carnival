@@ -1349,16 +1349,16 @@
     if (!n) return [];
     const rowsN = n === 1 ? 1 : (n <= 8 ? 2 : 3);
     const per = [...Array(rowsN)].map((_, i) => Math.floor(n / rowsN) + (i < n % rowsN ? 1 : 0));
-    let cw = rowsN < 3 ? K.w : 400;
+    let cw = K.w;
     per.forEach((k, r) => { const [lo, hi] = K.spans[r]; if (k > 1) cw = Math.min(cw, (hi - lo) - K.min_step * (k - 1)); });
     cw = Math.max(cw, 260);
     const subC = H / 2 - subYNorm() * H / 2;              // 자막 중심 → 1줄은 바로 위, 2줄은 바로 아래
-    const tops = [Math.round(subC - 146), Math.round(subC + 82)];
+    const tops = [Math.round(subC - (K.first_top ?? 137)), Math.round(subC + 82)];
     if (rowsN === 3) tops.push(tops[1] + K.header_h + 30);
     const out = []; let i = 0;
     per.forEach((k, r) => {
       const [lo, hi] = K.spans[Math.min(r, K.spans.length - 1)];
-      const lefts = k === 1 ? [(lo + hi - cw) / 2] : [...Array(k)].map((_, j) => lo + (hi - cw - lo) / (k - 1) * j);
+      const lefts = k === 1 ? [lo] : [...Array(k)].map((_, j) => lo + (hi - cw - lo) / (k - 1) * j);
       lefts.forEach(left => {
         const [w, h] = sizes[i++];
         const rr = Math.min(W / w, H / h), fw = w * rr, fh = h * rr, sc = cw / fw;
