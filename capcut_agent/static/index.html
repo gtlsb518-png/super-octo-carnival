@@ -319,6 +319,17 @@
       </div>
       <div class="setting-item">
         <label>
+          소리 키우기 (컷편집 전에)
+          <span><input type="number" id="gain-db" value="17" min="0" max="20" step="1"
+            onchange="try{localStorage.setItem('gain-db', this.value)}catch(e){}"
+            style="width:52px; background:#000; border:1px solid var(--border); border-radius:var(--radius);
+                   color:var(--text); font-family:var(--mono); font-size:12px; padding:2px 4px;" /> dB</span>
+        </label>
+        <span style="font-size:11px; color:var(--muted); display:block;">
+          소리를 이만큼 키운 상태로 무음을 재서 자르고, 캡컷 영상 볼륨도 이만큼 올려서 넣어요 (0 = 그대로)</span>
+      </div>
+      <div class="setting-item">
+        <label>
           최소 무음 길이
           <span id="sec-val">0.20 s</span>
         </label>
@@ -871,7 +882,7 @@
     const ngShort = chk('ng-on') ? num('ng-short', 1.5) : 0;
 
     const xhr = new XMLHttpRequest();
-    xhr.open('POST', `/api/process?video_path=${encoded}&noise_db=${noiseDb}&min_silence=${minSil}&use_subtitle=${useSub}&ratio=${encodeURIComponent(ratio)}&max_sub_chars=${maxChars}${ratio === '9:16' ? '&sub_y=' + subYNorm() : ''}&head_trim=${headTrim}&tail_trim=${tailTrim}&min_clip=${minClip}&ng_short=${ngShort}&auto_noise=${autoNoise}`);
+    xhr.open('POST', `/api/process?video_path=${encoded}&noise_db=${noiseDb}&min_silence=${minSil}&use_subtitle=${useSub}&ratio=${encodeURIComponent(ratio)}&max_sub_chars=${maxChars}${ratio === '9:16' ? '&sub_y=' + subYNorm() : ''}&head_trim=${headTrim}&tail_trim=${tailTrim}&min_clip=${minClip}&ng_short=${ngShort}&auto_noise=${autoNoise}&gain_db=${Math.max(0, Math.min(20, val('gain-db', 17)))}`);
 
     xhr.setRequestHeader('Content-Type', 'application/json');
 
@@ -1360,6 +1371,7 @@
   function saveSubY() { try { localStorage.setItem('sub-y', document.getElementById('sub-y').value); } catch (e) {} }
   (function initSubY() {
     try { const v = localStorage.getItem('sub-y'); if (v !== null) document.getElementById('sub-y').value = v; } catch (e) {}
+    try { const v = localStorage.getItem('gain-db'); if (v !== null) document.getElementById('gain-db').value = v; } catch (e) {}
     try { document.getElementById('broll-in-cut').checked = localStorage.getItem('broll-in-cut') === '1'; } catch (e) {}
   })();
 

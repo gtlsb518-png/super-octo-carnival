@@ -275,9 +275,11 @@ def snap_us_to_frame(us: int) -> int:
 # ══════════════════════════════════════════════════════════
 
 def detect_silence(video_path: Path, noise_db: float = -40.0, min_silence_sec: float = 0.5,
-                   total_duration: float | None = None) -> list[dict]:
+                   total_duration: float | None = None, gain_db: float = 0.0) -> list[dict]:
+    # gain_db: 소리를 먼저 그만큼 키운 뒤 무음을 잰다 (사용자: "17dB 키우고 난 후에 컷편집")
+    gain = f"volume={gain_db}dB," if gain_db else ""
     cmd = ["ffmpeg", "-i", str(video_path),
-           "-af", f"silencedetect=noise={noise_db}dB:d={min_silence_sec}",
+           "-af", f"{gain}silencedetect=noise={noise_db}dB:d={min_silence_sec}",
            "-f", "null", "-"]
     result = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace")
     output = result.stderr
@@ -340,7 +342,7 @@ AUTO_DB_CANDIDATES = [-45.0, -40.0, -35.0, -32.0, -30.0, -27.0, -25.0, -22.0]
 
 def auto_noise_db(audio_path: Path, min_silence_sec: float, total_duration: float,
                   head_trim: float = 0.0, tail_trim: float = 0.0,
-                  min_clip_sec: float = 0.0) -> tuple[float, list[str]]:
+                  min_clip_sec: float = 0.0, gain_db: float = 0.0) -> tuple[float, list[str]]:
     """
     무음 기준(dB)을 영상마다 자동으로 고른다.
 
@@ -356,7 +358,7 @@ def auto_noise_db(audio_path: Path, min_silence_sec: float, total_duration: floa
     """
     best, report = None, []
     for db in AUTO_DB_CANDIDATES:
-        sil = detect_silence(audio_path, db, min_silence_sec, total_duration)
+        sil = detect_silence(audio_path, db, min_silence_sec, total_duration, gain_db)
         keeps = compute_keep_ranges(sil, total_duration, head_trim, tail_trim, min_clip_sec)
         if not keeps:
             report.append(f"  {db:>5.0f}dB → 남는 클립 없음")
@@ -3816,8 +3818,10 @@ def build_draft(
     broll_log: list[str] | None = None,
     broll_summary: list[dict] | None = None,
     subtitle_y: float | None = None,
+    main_gain_db: float = 0.0,
 ) -> Path:
     """
+    main_gain_db: 컷편집 영상 클립 소리 키우기 (dB). 캡컷 볼륨 값 = 10^(dB/20).
     keep_override: 처리 중에 확정한 컷 클립(같은 말 반복 자르기까지 반영). 있으면 그대로 쓴다.
     broll_sections: 대본 [ ] 괄호마다 {"span": (a, b), "no": 칸 번호,
                      "items": [{"no", "start", "keyword", "place", "files"}]}
@@ -3860,6 +3864,7 @@ def build_draft(
                                                        head_trim, tail_trim, min_clip_sec, drop_clips)
 
     # ── 비디오 세그먼트 ──────────────────────────────────
+    main_vol = round(10 ** (max(-60.0, min(20.0, main_gain_db)) / 20), 6)   # +17dB → 7.079458
     segments = []
     timeline_cursor_us = 0
     for ks, ke, tl_s, tl_e in keep_ranges:
@@ -3887,7 +3892,7 @@ def build_draft(
             "extra_material_refs": [],
             "is_placeholder": False,
             "is_tone_modify": False,
-            "last_nonzero_volume": 1.0,
+            "last_nonzero_volume": main_vol,
             "render_index": 0,
             "reverse": False,
             "speed": 1.0,
@@ -3898,7 +3903,7 @@ def build_draft(
             "type": "video",
             "uniform_scale": {"on": True, "value": 1.0},
             "visible": True,
-            "volume": 1.0,
+            "volume": main_vol,
             "hdr_settings": None,
             "intensifies_audio": False,
             "loop": False,
@@ -4373,6 +4378,7 @@ async def process_video(
     ratio: str = "9:16",
     max_sub_chars: int = MAX_SUBTITLE_CHARS,
     sub_y: float | None = None,  # 자막 위치 (draft 값, 예: -0.1941). 없으면 화면 비율 기본값
+    gain_db: float = 17.0,       # 소리를 이만큼 키운 뒤 컷편집 (사용자 지정 2026-12: 17dB). 0이면 그대로
 ):
     # POST body(JSON)로 대본 + 이어붙일 파일 목록을 받는다:
     #   {"script": "...", "append_files": ["C:/a.mp4", "C:/b.jpg"], "image_dur": 3.0}
@@ -4459,16 +4465,17 @@ async def process_video(
                 if level_wav:
                     picked, lines = await loop0.run_in_executor(
                         None, auto_noise_db, level_wav, min_silence, duration,
-                        head_trim / 1000.0, tail_trim / 1000.0, min_clip)
+                        head_trim / 1000.0, tail_trim / 1000.0, min_clip, gain_db)
                     for ln in lines:
                         yield f"data: {json.dumps({'step': 'silence', 'msg': ln})}\n\n"
                     db_used = picked
                 else:
                     yield f"data: {json.dumps({'step': 'silence', 'msg': f'⚠ 소리 분석 실패 → 설정값 {db_used}dB 사용'})}\n\n"
 
-            yield f"data: {json.dumps({'step': 'silence', 'msg': f'무음 구간 감지 중... ({db_used}dB / {min_silence}s)'})}\n\n"
+            _g = f'소리 +{gain_db:g}dB 키운 뒤 · ' if gain_db else ''
+            yield f"data: {json.dumps({'step': 'silence', 'msg': f'무음 구간 감지 중... ({_g}{db_used}dB / {min_silence}s)'})}\n\n"
             silences = detect_silence(level_wav or video, db_used, min_silence,
-                                      total_duration=duration)
+                                      total_duration=duration, gain_db=gain_db)
             if level_wav:
                 try:
                     level_wav.unlink()
@@ -4720,7 +4727,8 @@ async def process_video(
                                     True, stroke_size, 0.6, bool(unify_place),
                                     head_trim / 1000.0, tail_trim / 1000.0, min_clip, drop_set,
                                     cutouts, keep_ranges, broll_sections, b_log, b_sum,
-                                    sub_y if (sub_y is not None and -1.0 < sub_y < 1.0) else None)
+                                    sub_y if (sub_y is not None and -1.0 < sub_y < 1.0) else None,
+                                    main_gain_db=gain_db)
             for ln in b_log:
                 yield f"data: {json.dumps({'step': 'draft', 'msg': ln})}\n\n"
 
