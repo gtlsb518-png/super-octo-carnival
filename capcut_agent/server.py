@@ -158,7 +158,11 @@ def make_cutout_png(src: Path, out_dir: Path, stroke: bool = True,
 
     try:
         from PIL import ImageOps
-        img = ImageOps.exif_transpose(Image.open(src)).convert("RGBA")   # 회전 정보 반영
+        try:
+            img = ImageOps.exif_transpose(Image.open(src)).convert("RGBA")   # 회전 정보 반영
+        except Exception:
+            # PIL 이 못 여는 형식(avif 등) → PNG 사본으로 바꿔서 연다
+            img = Image.open(prepare_image_for_capcut(src)).convert("RGBA")
         cut = remove(img, session=get_rembg_session())
         if cut.mode != "RGBA":
             cut = cut.convert("RGBA")
@@ -2862,7 +2866,7 @@ def _make_matting(remove_bg: bool, stroke: bool, stroke_size: float = 0.15,
 
 
 # 이미지로 취급할 확장자 (나머지는 영상으로 간주)
-IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".webp", ".bmp", ".gif", ".heic", ".tif", ".tiff"}
+IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".webp", ".bmp", ".gif", ".heic", ".tif", ".tiff", ".avif"}
 IMAGE_SOURCE_DUR_US = 10_800_000_000   # 이미지 material의 소스 길이 (3시간, CapCut 관례)
 DEFAULT_IMAGE_DUR_SEC = 3.0            # 이미지 1장 타임라인 기본 노출 시간
 
@@ -4754,7 +4758,7 @@ def _pick_files_windows(multi: bool, title: str, filt: str) -> list[str]:
 
 _VIDEO_FILTER = "영상 파일|*.mp4;*.mov;*.avi;*.mkv;*.webm;*.m4v|모든 파일|*.*"
 _MEDIA_FILTER = ("영상·이미지|*.mp4;*.mov;*.avi;*.mkv;*.webm;*.m4v;"
-                 "*.jpg;*.jpeg;*.png;*.webp;*.bmp;*.gif;*.heic|모든 파일|*.*")
+                 "*.jpg;*.jpeg;*.png;*.webp;*.bmp;*.gif;*.heic;*.avif|모든 파일|*.*")
 
 
 # 파일 선택 창은 '닫힐 때까지 기다리는' 블로킹 작업이다. async 함수에서 그냥 부르면

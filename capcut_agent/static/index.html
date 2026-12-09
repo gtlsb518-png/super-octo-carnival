@@ -1063,7 +1063,7 @@
   }
 
   // 끌어다 놓은 것에서 파일 꺼내기 — 폴더를 통째로 놓아도 안의 영상·이미지를 다 꺼낸다
-  const MEDIA_RE = /\.(jpe?g|png|webp|bmp|gif|heic|tiff?|mp4|mov|avi|mkv|webm|m4v)$/i;
+  const MEDIA_RE = /\.(jpe?g|png|webp|bmp|gif|heic|tiff?|avif|mp4|mov|avi|mkv|webm|m4v)$/i;
   function droppedFiles(ev) {
     // ※ entry 는 이벤트 안에서 바로 꺼내야 한다 (await 뒤에는 비어 버림)
     const entries = [...(ev.dataTransfer?.items || [])].map(it => it.webkitGetAsEntry && it.webkitGetAsEntry()).filter(Boolean);
@@ -1161,7 +1161,7 @@
                font-family:var(--mono); font-size:12px; padding:4px 6px; margin-left:4px;">${opts}</select></label>`;
   }
 
-  const IMG_EXTS = ['.jpg', '.jpeg', '.png', '.webp', '.bmp', '.gif', '.heic', '.tif', '.tiff'];
+  const IMG_EXTS = ['.jpg', '.jpeg', '.png', '.webp', '.bmp', '.gif', '.heic', '.tif', '.tiff', '.avif'];
   const isImg = p => IMG_EXTS.some(e => p.toLowerCase().endsWith(e));
 
   // 이미지일 때만: 배경 그대로 / 배경제거 / 배경제거 + 흰 테두리
