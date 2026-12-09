@@ -1433,6 +1433,22 @@
 
   const LANE_COLORS = ['#3b82f6', '#22c55e', '#f59e0b', '#a855f7', '#ef4444', '#06b6d4', '#ec4899', '#84cc16'];
 
+  // 영상에 늘 들어가는 고정 글자 자리 (사용자 영상 캡처 1080x1920 에서 잰 값, 2026-12)
+  //   자료가 이 자리를 가리지 않게 미리보기에 빨간 점선으로 표시만 한다
+  const GUIDE_ZONES = [
+    {label: '제목',            x0: 95,  y0: 195,  x1: 985, y1: 412},
+    {label: '날짜',            x0: 412, y0: 1590, x1: 668, y1: 1688},
+    {label: '나쌤의 수급포착', x0: 260, y0: 1703, x1: 832, y1: 1834},
+  ];
+  function guideHtml(C, f, W) {
+    if (C.w !== 1080 || C.h !== 1920) return '';
+    return GUIDE_ZONES.map(g => `<div style="position:absolute; left:${g.x0 * f}px; top:${g.y0 * f}px;
+        width:${(g.x1 - g.x0) * f}px; height:${(g.y1 - g.y0) * f}px; z-index:100; pointer-events:none;
+        border:1px dashed rgba(255,90,90,.95); background:rgba(255,40,40,.13);
+        color:#ffb4b4; font-size:${W > 150 ? 11 : 7}px; display:flex; align-items:center; justify-content:center;
+        overflow:hidden; white-space:nowrap;">${W > 150 ? escHtml(g.label) : ''}</div>`).join('');
+  }
+
   function previewHtml(b, W, edit) {
     if (!SLOTS) return '';
     const C = SLOTS.canvas, f = W / C.w, H = Math.round(C.h * f);
@@ -1453,6 +1469,10 @@
                  ${edit ? (L.obj ? 'cursor:move; touch-action:none;' : 'opacity:.55;') : ''}
                  background:url('/api/thumb?path=${encodeURIComponent(L.p)}') center/100% 100% no-repeat;
                  outline:${sel ? 3 : (W > 150 ? 2 : 1)}px ${L.auto ? 'dashed' : 'solid'} ${sel ? '#fff' : col};">
+                 ${sel ? ['0,0', '1,0', '0,1', '1,1'].map(q => { const [hx, hy] = q.split(',');
+                     return `<i onpointerdown="posResize(event, ${li})" style="position:absolute; width:12px; height:12px;
+                       left:calc(${hx * 100}% - 6px); top:calc(${hy * 100}% - 6px); background:#fff; border:1px solid #000;
+                       cursor:${hx === hy ? 'nwse' : 'nesw'}-resize; touch-action:none; z-index:2;"></i>`; }).join('') : ''}
                  <span style="position:absolute; left:0; top:0; background:${col}; color:#000; font-size:${W > 150 ? 11 : 8}px;
                        padding:0 3px; line-height:1.4;">${escHtml(L.name || '·')}</span></div>`;
     }).join('');
@@ -1464,6 +1484,7 @@
         <div style="position:absolute; left:12%; right:12%; top:${subY - 62 * f}px; height:${124 * f}px; z-index:99; ${edit ? 'pointer-events:none; opacity:.75;' : ''}
              background:rgba(0,0,0,.82); outline:1px solid rgba(255,255,255,.6); color:#fff; font-size:${W > 150 ? 12 : 8}px;
              display:flex; align-items:center; justify-content:center;">자막</div>
+        ${guideHtml(C, f, W)}
       </div>`;
   }
 
@@ -1501,6 +1522,7 @@
     const L = previewLayers(brollModel[bi]).filter(x => x.obj);
     if (!L.length) { log('옮길 수 있는 자료가 없어요 (차트 여러 개를 한 칸에 넣은 건 자동 배치만 돼요)', 'warn'); return; }
     posEd = {bi, obj: L[L.length - 1].obj, drag: null};
+    POS_W = Math.max(300, Math.min(540, Math.floor((window.innerHeight - 80) * 9 / 16)));   // 창 높이에 맞춰 크게
     let m = document.getElementById('pos-modal');
     if (!m) {
       m = document.createElement('div'); m.id = 'pos-modal';
@@ -1534,7 +1556,8 @@
         <div style="width:250px; display:flex; flex-direction:column; gap:10px; font-size:12px;">
           <div style="font-weight:600;">위치 · 크기 바꾸기 <span style="color:var(--muted); font-weight:400;">(이 문장에만 적용)</span></div>
           <div style="color:var(--muted); line-height:1.6;">
-            자료를 <b>끌어서 옮기고</b>, 자료 위에서 <b>마우스 휠</b>로 크기를 바꿔요.<br>
+            자료를 <b>끌어서 옮기고</b>, <b>네 모서리 흰 점</b>을 끌거나 자료 위에서 <b>마우스 휠</b>로 크기를 바꿔요.<br>
+            빨간 점선 = 제목 · 날짜 · 나쌤의 수급포착 자리 (가리지 않게).<br>
             숫자는 캡컷과 같은 값이에요 (크기 % · 위치 X · Y).<br>고른 자료는 잘 보이게 맨 위에 그려요 (실제 줄 순서는 그대로).</div>
           <div style="display:flex; gap:4px; flex-wrap:wrap;">${pick}</div>
           ${v ? `<div style="display:grid; grid-template-columns:auto 1fr; gap:6px 8px; align-items:center;">
@@ -1563,12 +1586,27 @@
   window.addEventListener('pointermove', ev => {
     if (!posEd || !posEd.drag || !posEd.obj.custom) return;
     const f = POS_W / SLOTS.canvas.w, d = posEd.drag, c = posEd.obj.custom;
+    if (d.resize) {                        // 모서리 끌기: 가운데에서 멀어지면 커지고 가까워지면 작아짐
+      const r = Math.hypot(ev.clientX - d.cx, ev.clientY - d.cy);
+      c.scale = Math.max(0.05, Math.min(5, d.s0 * r / Math.max(d.r0, 1)));
+      if (!posEd.raf) posEd.raf = requestAnimationFrame(() => { if (posEd) { posEd.raf = 0; drawPosEditor(); } });
+      return;
+    }
     // 화면에서 1px 움직이면 실제 1/f px → 캡컷 위치 숫자는 그 2배 (위로 가면 Y +)
     c.x_px = Math.round(d.x0 + 2 * (ev.clientX - d.x) / f);
     c.y_px = Math.round(d.y0 - 2 * (ev.clientY - d.y) / f);
     if (!posEd.raf) posEd.raf = requestAnimationFrame(() => { if (posEd) { posEd.raf = 0; drawPosEditor(); } });
   });
   window.addEventListener('pointerup', () => { if (posEd && posEd.drag) { posEd.drag = null; drawPosEditor(); } });
+  function posResize(ev, li) {
+    const L = posLayers()[li]; if (!L || !L.obj) return;
+    ev.preventDefault(); ev.stopPropagation();
+    const box = ev.target.parentElement.getBoundingClientRect();
+    const cx = box.left + box.width / 2, cy = box.top + box.height / 2;
+    const c = posEnsure(L);
+    posEd.obj = L.obj;
+    posEd.drag = {resize: true, cx, cy, s0: c.scale, r0: Math.hypot(ev.clientX - cx, ev.clientY - cy)};
+  }
   function posWheel(ev, li) {
     const L = posLayers()[li]; if (!L || !L.obj) return;
     ev.preventDefault();
