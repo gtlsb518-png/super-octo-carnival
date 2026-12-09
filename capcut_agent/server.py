@@ -3178,6 +3178,9 @@ BROLL_KIND_SLOTS = {
     "image":   ["image_bottom", "image_center"],
     "article": ["article_center", "article_bottom"],
 }
+# '자동'(기본)일 때 종류별 자리 (사용자 지정 2026-12: 뉴스는 아래, 차트는 가운데, 영상·이미지는 아래)
+BROLL_KIND_DEFAULT = {"video": "video_bottom", "chart": "chart_center",
+                      "image": "image_bottom", "article": "article_bottom"}
 BROLL_LONG_US = 3_000_000      # 이보다 긴 구간이면 크게(전체화면·가운데) 보여준다
 _BRACKET_RE = re.compile(r"\[([^\[\]]*)\]")
 
@@ -3374,24 +3377,23 @@ def expand_to_clips(times: list[tuple[int, int] | None],
 
 def choose_broll_slot(kind: str, dur_us: int, history: list[str]) -> str:
     """
-    '자동'일 때 자리 고르기.
-    - 영상·차트는 길면(3초 이상) 크게(전체화면·가운데), 짧으면 아래
-    - 이미지·기사는 번갈아
-    - 같은 자리가 3번 연속 나오지 않게, 크게 보여준 다음엔 아래로 쉬어 간다
+    '자동'일 때 자리 = 종류별 기본 자리 (사용자 지정 2026-12, `BROLL_KIND_DEFAULT`).
+    (예전: 길이·앞 자리에 따라 크게/아래를 번갈아 골랐음 — 사용자가 기본값을 정해 줘서 뺌)
     """
-    opts = BROLL_KIND_SLOTS.get(kind, BROLL_KIND_SLOTS["image"])
-    small, big = (opts[0], opts[1]) if kind != "article" else (opts[1], opts[0])
-    if kind in ("video", "chart"):
-        pick = big if dur_us >= BROLL_LONG_US else small
-    else:
-        prev = next((h for h in reversed(history) if h in opts), None)
-        pick = (small if prev == big else big) if prev else opts[0]
-    big_slots = {"video_full", "chart_center", "image_center", "article_center"}
-    if history and history[-1] in big_slots and pick in big_slots:
-        pick = small
-    if len(history) >= 2 and history[-1] == history[-2] == pick:
-        pick = big if pick == small else small
-    return pick
+    return BROLL_KIND_DEFAULT.get(kind, BROLL_KIND_DEFAULT["image"])
+
+
+def _custom_place(c) -> dict | None:
+    """미리보기에서 사용자가 직접 옮긴 위치·크기 (캡컷 숫자: scale, x_px, y_px). 이상하면 None."""
+    if not isinstance(c, dict):
+        return None
+    try:
+        sc, x, y = float(c.get("scale")), float(c.get("x_px")), float(c.get("y_px"))
+    except (TypeError, ValueError):
+        return None
+    if not (0.02 <= sc <= 10 and abs(x) <= 20000 and abs(y) <= 20000):
+        return None
+    return {"scale": sc, "x_px": x, "y_px": y, "label": "직접 지정"}
 
 
 def _slot_place(slot: dict, w: int, h: int, canvas: dict) -> dict:
@@ -3445,7 +3447,7 @@ def build_broll_overlays(sections: list[dict], times: list[tuple[int, int] | Non
 
     def note(si, a, b, lane, slot_name, fname, extra=False):
         placed.append({"name": str(si), "start": round(a / 1e6, 2), "end": round(b / 1e6, 2),
-                       "lane": lane + 1, "slot": BROLL_SLOTS[slot_name]["label"],
+                       "lane": lane + 1, "slot": BROLL_SLOTS[slot_name]["label"] if slot_name in BROLL_SLOTS else "직접 지정",
                        "file": fname, "extra": extra})
 
     def put(k: int, seg: dict):
@@ -3540,14 +3542,18 @@ def build_broll_overlays(sections: list[dict], times: list[tuple[int, int] | Non
                 if not files:
                     continue
                 f = files[0]
-                slot_name = pick_slot(ex.get("place") or "auto", f, t1 - a)
-                seg = make_seg(f, a, t1, BROLL_SLOTS[slot_name], si)
+                if ex.get("custom"):
+                    slot_name, slot = "custom", ex["custom"]
+                else:
+                    slot_name = pick_slot(ex.get("place") or "auto", f, t1 - a)
+                    slot = BROLL_SLOTS[slot_name]
+                seg = make_seg(f, a, t1, slot, si)
                 if seg:
                     put(base_lane + j, seg)
                     history.append(slot_name)
                     note(si, a, a + seg["target_timerange"]["duration"], base_lane + j, slot_name, f.name, True)
                     logs.append(f"{si} 추가 자료 {a / 1e6:.1f}~{t1 / 1e6:.1f}초 · {base_lane + j + 1}번째 줄 · "
-                                f"{BROLL_SLOTS[slot_name]['label']} · {f.name}")
+                                f"{slot['label']} · {f.name}")
 
         # ── 번호 없는 괄호: 예전처럼 (차트 여러 개면 나란히, 아니면 나눠서 차례로) ──
         if len(items) == 1 and items[0].get("no") is None:
@@ -3573,10 +3579,13 @@ def build_broll_overlays(sections: list[dict], times: list[tuple[int, int] | Non
                     a = t0 + step * k
                     b = t1 if k == len(files) - 1 else a + step
                     lane = 0
-                    slot_name = pick_slot(place, f, b - a, it.get("sym", ""))
-                    slot = BROLL_SLOTS[slot_name]
+                    if it.get("custom"):
+                        slot_name, slot = "custom", it["custom"]
+                    else:
+                        slot_name = pick_slot(place, f, b - a, it.get("sym", ""))
+                        slot = BROLL_SLOTS[slot_name]
                 seg = make_seg(f, a, b, slot, si)
-                if seg and it.get("blur") and slot_name.startswith("chart"):
+                if seg and it.get("blur") and (slot_name.startswith("chart") or slot_name == "custom"):
                     add_blur(seg)
                 if seg:
                     put(lane, seg)
@@ -3588,7 +3597,7 @@ def build_broll_overlays(sections: list[dict], times: list[tuple[int, int] | Non
                 if multi:
                     history.append(slot_name)
                 logs.append(f"{si} {t0 / 1e6:.1f}~{t1 / 1e6:.1f}초 · "
-                            f"{BROLL_SLOTS[slot_name]['label']} · {', '.join(names)}")
+                            f"{slot['label'] if not multi else BROLL_SLOTS['chart_multi']['label']} · {', '.join(names)}")
             pending_extras = [(t0, ex, si) for ex in it.get("extras") or []]
             place_extras(len(files) if multi else (1 if files else 0))
             continue
@@ -3614,18 +3623,22 @@ def build_broll_overlays(sections: list[dict], times: list[tuple[int, int] | Non
                 j = multi_idx.index(k)
                 slot_name, slot = "chart_multi", multi_lay[min(j, len(multi_lay) - 1)]
                 a = min(t0 + CHART_STAGGER_US * j, max(t0, t1 - 500_000))   # 1/3초씩 늦게 하나씩
+                if it.get("custom"):
+                    slot = it["custom"]               # 미리보기에서 직접 옮긴 위치 (차트 이름은 그대로)
+            elif it.get("custom"):
+                slot_name, slot = "custom", it["custom"]
             else:
                 slot_name = pick_slot(place, f, t1 - a, it.get("sym", ""))
                 slot = BROLL_SLOTS[slot_name]
             seg = make_seg(f, a, t1, slot, si)
-            if seg and it.get("blur") and slot_name.startswith("chart"):
+            if seg and it.get("blur") and (slot_name.startswith("chart") or slot_name == "custom"):
                 add_blur(seg)
             if seg:
                 put(k, seg)
                 history.append(slot_name)
                 note(si, a, a + seg["target_timerange"]["duration"], k, slot_name, f.name)
                 logs.append(f"{si} {a / 1e6:.1f}~{t1 / 1e6:.1f}초 · {k + 1}번째 줄 · "
-                            f"{BROLL_SLOTS[slot_name]['label']} · {f.name}")
+                            f"{BROLL_SLOTS[slot_name]['label'] if slot_name in BROLL_SLOTS else '직접 지정'} · {f.name}")
         place_extras(len(items))
     if summary is not None:
         summary.extend({"warn": True, "msg": l} for l in logs if l.startswith("⚠"))
@@ -4406,10 +4419,11 @@ async def process_video(
             extras = []
             for e in (g.get("extras") or []):
                 if isinstance(e, dict) and e.get("files"):
-                    extras.append({"place": e.get("place", "auto"),
+                    extras.append({"place": e.get("place", "auto"), "custom": _custom_place(e.get("custom")),
                                    "bg": e.get("bg") if e.get("bg") in ("cut", "cut_stroke") else "none",
                                    "files": [f for f in e["files"] if f][:1]})
             items.append({**it, "place": g.get("place", "auto"), "bg": bg, "blur": bool(g.get("blur")),
+                          "custom": _custom_place(g.get("custom")),
                           "files": [f for f in (g.get("files") or []) if f], "extras": extras})
         if any(it["files"] or it["extras"] for it in items):
             broll_sections.append({"span": br["span"], "no": i + 1, "items": items})
@@ -4833,6 +4847,7 @@ async def get_slots(ratio: str = "9:16"):
                   "first_top": CHART_FIRST_TOP_FROM_SUB,
                   "spans": CHART_ROW_SPANS, "min_step": CHART_MIN_STEP, "max": CHART_MULTI_MAX},
         "kind_slots": BROLL_KIND_SLOTS,
+        "kind_default": BROLL_KIND_DEFAULT,
     })
 
 
@@ -5038,11 +5053,12 @@ def _broll_sections_from(broll_in: list, brackets: list[dict]) -> list[dict]:
         for k, it in enumerate(br["items"]):
             g = got_items[k] if k < len(got_items) and isinstance(got_items[k], dict) else {}
             bg = g.get("bg") if g.get("bg") in ("cut", "cut_stroke") else "none"
-            extras = [{"place": e.get("place", "auto"),
+            extras = [{"place": e.get("place", "auto"), "custom": _custom_place(e.get("custom")),
                        "bg": e.get("bg") if e.get("bg") in ("cut", "cut_stroke") else "none",
                        "files": [f for f in e["files"] if f][:1]}
                       for e in (g.get("extras") or []) if isinstance(e, dict) and e.get("files")]
             items.append({**it, "place": g.get("place", "auto"), "bg": bg, "blur": bool(g.get("blur")),
+                          "custom": _custom_place(g.get("custom")),
                           "files": [f for f in (g.get("files") or []) if f], "extras": extras})
         if any(it["files"] or it["extras"] for it in items):
             out.append({"span": br["span"], "no": i + 1, "items": items})

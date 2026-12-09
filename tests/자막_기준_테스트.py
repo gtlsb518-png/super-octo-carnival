@@ -336,8 +336,11 @@ def run_broll():
         (S.broll_kind(S.Path("차트_삼성.png")) == "chart", "차트 구분"),
         (S.broll_kind(S.Path("기사_실적.jpg")) == "article", "기사 구분"),
         (S.broll_kind(S.Path("a.mp4")) == "video", "영상 구분"),
-        (S.choose_broll_slot("chart", 4_000_000, []) == "chart_center", "긴 차트는 가운데 크게"),
-        (S.choose_broll_slot("chart", 4_000_000, ["video_full"]) == "chart_bottom", "크게 다음엔 아래"),
+        # 종류별 기본 자리 (사용자 지정 2026-12): 뉴스 아래 · 차트 가운데 · 영상·이미지 아래
+        ([S.choose_broll_slot(k, 4_000_000, ["video_full"]) for k in ("article", "chart", "video", "image")]
+         == ["article_bottom", "chart_center", "video_bottom", "image_bottom"], "종류별 기본 자리"),
+        (S._custom_place({"scale": 0.5, "x_px": -100, "y_px": 300})["x_px"] == -100
+         and S._custom_place({"scale": "x"}) is None, "직접 지정 위치 받기"),
         (S.expand_to_clips([(1_200_000, 3_100_000)], [(0, 1, 0, 1_000_000), (1, 2.5, 1_000_000, 2_500_000), (2.5, 4, 2_500_000, 4_000_000), (4, 6, 4_000_000, 6_000_000)]) == [(1_000_000, 4_000_000)],
          "걸친 컷 클립 전체로 넓힘"),
         (S.expand_to_clips([(4_100_000, 4_900_000), (5_000_000, 5_800_000)], [(0, 1, 0, 1_000_000), (1, 2.5, 1_000_000, 2_500_000), (2.5, 4, 2_500_000, 4_000_000), (4, 6, 4_000_000, 6_000_000)])

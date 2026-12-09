@@ -1241,8 +1241,12 @@
           ${extrasHtml(o)}
         </div>`;
       }).join('');
+      const nCustom = b.items.reduce((n, it) => n + (it.obj.custom ? 1 : 0) + (it.obj.extras || []).filter(e => e.custom).length, 0);
       const pv = previewLayers(b).length ? `<div onmouseenter="showSlotPop(event, ${bi})" onmouseleave="hideSlotPop()"
-             style="cursor:zoom-in;" title="마우스를 올리면 크게">${previewHtml(b, 96)}</div>` : '';
+             onclick="hideSlotPop(); openPosEditor(${bi})"
+             style="cursor:pointer;" title="마우스를 올리면 크게 · 클릭하면 위치·크기 바꾸기">${previewHtml(b, 96)}
+             <div style="font-size:10px; text-align:center; color:${nCustom ? 'var(--accent)' : 'var(--muted)'}; margin-top:3px;">
+               ${nCustom ? '📍 직접 위치 ' + nCustom : '✎ 클릭해서 옮기기'}</div></div>` : '';
       return `<div class="broll-sec" style="margin-top:10px; border:1px solid ${missing ? '#5a4410' : 'var(--border)'};
                   border-radius:var(--radius); padding:10px 12px; display:flex; gap:12px;">
         <div style="flex:1; min-width:0;">
@@ -1380,19 +1384,10 @@
     if (!SLOTS) return [];
     const out = [], items = b.items, hist = [];
     const shown = (o, p) => previewOf(o, p) || p;
-    const BIG = ['video_full', 'chart_center', 'image_center', 'article_center'];
-    // 서버 choose_broll_slot 과 같은 규칙 (길이는 모르니 영상·차트는 작은 자리로 짐작)
-    const autoSlot = kind => {
-      const opts = SLOTS.kind_slots[kind] || SLOTS.kind_slots.image;
-      const [small, big] = kind === 'article' ? [opts[1], opts[0]] : [opts[0], opts[1]];
-      let pick;
-      if (kind === 'video' || kind === 'chart') pick = small;
-      else { const prev = [...hist].reverse().find(h => opts.includes(h)); pick = prev ? (prev === big ? small : big) : opts[0]; }
-      if (hist.length && BIG.includes(hist[hist.length - 1]) && BIG.includes(pick)) pick = small;
-      if (hist.length >= 2 && hist[hist.length - 1] === pick && hist[hist.length - 2] === pick) pick = pick === small ? big : small;
-      return pick;
-    };
+    // 서버 choose_broll_slot 과 같은 규칙: 종류별 기본 자리 (뉴스 아래 · 차트 가운데 · 영상·이미지 아래)
+    const autoSlot = kind => (SLOTS.kind_default || {})[kind] || (SLOTS.kind_default || {}).image || 'image_bottom';
     const slotOf = (o, p, sym) => {
+      if (o.custom) return [null, false];         // 미리보기에서 직접 옮긴 위치
       const r = (SLOTS.slots[o.place] && o.place !== 'chart_multi') ? [o.place, false]
         : [autoSlot(MARK_KIND[sym] || kindOf(p)), true];
       hist.push(r[0]);
@@ -1407,30 +1402,30 @@
       const sz = p => mediaSize(shown(o, p)) || [1080, 1490];
       if (o.no == null && o.place === 'chart_multi' && o.files.length >= 2) {
         const lay = chartPlace(o.files.slice(0, BROLL_MULTI_MAX).map(sz));
-        o.files.slice(0, BROLL_MULTI_MAX).forEach((p, j) => out.push({p: shown(o, p), slot: lay[j], lane: j, name: (j + 1) + '', auto: false}));
+        o.files.slice(0, BROLL_MULTI_MAX).forEach((p, j) => out.push({p: shown(o, p), slot: lay[j], lane: j, name: (j + 1) + '', auto: false, obj: null}));
       } else if (o.place === 'chart_multi' && multiIdx.length >= 2) {
         const lay = chartPlace(multiIdx.map(m => { const q = items[m].obj; return q.files[0] ? (mediaSize(shown(q, q.files[0])) || [1080, 1490]) : [1080, 1490]; }));
-        out.push({p: shown(o, o.files[0]), slot: lay[multiIdx.indexOf(k)], lane: k, name: (o.no ?? '') + '', auto: false});
+        out.push({p: shown(o, o.files[0]), slot: o.custom || lay[multiIdx.indexOf(k)], lane: k, name: (o.no ?? '') + '', auto: false, obj: o});
       } else {
         const [sn, auto] = slotOf(o, o.files[0], it.sym);
-        out.push({p: shown(o, o.files[0]), slot: SLOTS.slots[sn], lane: o.no == null ? 0 : k,
-                  name: o.no != null ? o.no + '' : '', auto});
+        out.push({p: shown(o, o.files[0]), slot: o.custom || SLOTS.slots[sn], lane: o.no == null ? 0 : k,
+                  name: o.no != null ? o.no + '' : '', auto, obj: o});
       }
     });
     const base = out.length ? Math.max(...out.map(x => x.lane)) + 1 : 0;
     extras.forEach((e, j) => {
       const [sn, auto] = slotOf(e, e.files[0]);
-      out.push({p: shown(e, e.files[0]), slot: SLOTS.slots[sn], lane: base + j, name: '＋', auto});
+      out.push({p: shown(e, e.files[0]), slot: e.custom || SLOTS.slots[sn], lane: base + j, name: '＋', auto, obj: e});
     });
     return out.sort((a, b) => a.lane - b.lane);
   }
 
   const LANE_COLORS = ['#3b82f6', '#22c55e', '#f59e0b', '#a855f7', '#ef4444', '#06b6d4', '#ec4899', '#84cc16'];
 
-  function previewHtml(b, W) {
+  function previewHtml(b, W, edit) {
     if (!SLOTS) return '';
     const C = SLOTS.canvas, f = W / C.w, H = Math.round(C.h * f);
-    const boxes = previewLayers(b).map(L => {
+    const boxes = previewLayers(b).map((L, li) => {
       const sz = mediaSize(L.p) || [16, 9];
       const r = Math.min(C.w / sz[0], C.h / sz[1]);           // 캡컷 기본 = 화면 안에 맞춤
       let bw = sz[0] * r, bh = sz[1] * r;
@@ -1440,10 +1435,13 @@
       //   draft 값 = 숫자 ÷ 화면 크기,  실제 화면에서 움직이는 거리 = draft 값 × 화면 크기 ÷ 2
       else { bw *= L.slot.scale; bh *= L.slot.scale; cx += L.slot.x_px / 2; cy -= L.slot.y_px / 2; }
       const col = LANE_COLORS[L.lane % LANE_COLORS.length];
-      return `<div style="position:absolute; left:${(cx - bw / 2) * f}px; top:${(cy - bh / 2) * f}px;
-                 width:${bw * f}px; height:${bh * f}px; z-index:${L.lane + 1};
+      const sel = edit && L.obj && posEd && posEd.obj === L.obj;
+      const ev = edit ? (L.obj ? `data-li="${li}" onpointerdown="posDown(event, ${li})" onwheel="posWheel(event, ${li})"` : '') : '';
+      return `<div ${ev} style="position:absolute; left:${(cx - bw / 2) * f}px; top:${(cy - bh / 2) * f}px;
+                 width:${bw * f}px; height:${bh * f}px; z-index:${sel ? 98 : L.lane + 1};
+                 ${edit ? (L.obj ? 'cursor:move; touch-action:none;' : 'opacity:.55;') : ''}
                  background:url('/api/thumb?path=${encodeURIComponent(L.p)}') center/100% 100% no-repeat;
-                 outline:${W > 150 ? 2 : 1}px ${L.auto ? 'dashed' : 'solid'} ${col};">
+                 outline:${sel ? 3 : (W > 150 ? 2 : 1)}px ${L.auto ? 'dashed' : 'solid'} ${sel ? '#fff' : col};">
                  <span style="position:absolute; left:0; top:0; background:${col}; color:#000; font-size:${W > 150 ? 11 : 8}px;
                        padding:0 3px; line-height:1.4;">${escHtml(L.name || '·')}</span></div>`;
     }).join('');
@@ -1452,7 +1450,7 @@
     return `<div style="position:relative; width:${W}px; height:${H}px; background:#1a1a1a; overflow:hidden;
               border:1px solid #333; border-radius:4px; flex-shrink:0;">
         ${boxes}
-        <div style="position:absolute; left:12%; right:12%; top:${subY - 62 * f}px; height:${124 * f}px; z-index:99;
+        <div style="position:absolute; left:12%; right:12%; top:${subY - 62 * f}px; height:${124 * f}px; z-index:99; ${edit ? 'pointer-events:none; opacity:.75;' : ''}
              background:rgba(0,0,0,.82); outline:1px solid rgba(255,255,255,.6); color:#fff; font-size:${W > 150 ? 12 : 8}px;
              display:flex; align-items:center; justify-content:center;">자막</div>
       </div>`;
@@ -1466,13 +1464,117 @@
       document.body.appendChild(box);
     }
     box.innerHTML = previewHtml(brollModel[bi], 300) +
-      '<div style="font-size:11px; color:var(--muted); padding-top:4px;">실선 = 고른 자리 · 점선 = 자동(길이에 따라 바뀔 수 있음)</div>';
+      '<div style="font-size:11px; color:var(--muted); padding-top:4px;">실선 = 고른 자리 · 점선 = 자동(종류별 기본 자리) · 클릭하면 위치·크기 바꾸기</div>';
     box.style.display = 'block';
     const r = ev.currentTarget.getBoundingClientRect();
     box.style.left = Math.max(8, r.left - 330) + 'px';
     box.style.top = Math.max(8, Math.min(r.top - 100, window.innerHeight - 580)) + 'px';
   }
   function hideSlotPop() { const b = document.getElementById('slot-pop'); if (b) b.style.display = 'none'; }
+
+  // ── 미리보기에서 자료 위치·크기 직접 바꾸기 (문장(칸)마다 따로) ──
+  //   o.custom = {scale, x_px, y_px} — 캡컷 숫자 그대로 (크기 1 = 100%, 위치 = 실제 픽셀 × 2)
+  var POS_W = 360;
+  var posEd = null;                       // {bi, obj, drag}
+  function posLayers() { return posEd ? previewLayers(brollModel[posEd.bi]) : []; }
+  function posSlotNow(L) {               // 지금 보이는 자리 → 캡컷 숫자 (전체화면은 꽉 채우는 크기로)
+    if (L.obj && L.obj.custom) return {...L.obj.custom};
+    if (L.slot.full) {
+      const C = SLOTS.canvas, sz = mediaSize(L.p) || [16, 9];
+      const r = Math.min(C.w / sz[0], C.h / sz[1]), bw = sz[0] * r, bh = sz[1] * r;
+      return {scale: Math.max(C.w / bw, C.h / bh), x_px: 0, y_px: 0};
+    }
+    return {scale: L.slot.scale, x_px: L.slot.x_px, y_px: L.slot.y_px};
+  }
+  function openPosEditor(bi) {
+    const L = previewLayers(brollModel[bi]).filter(x => x.obj);
+    if (!L.length) { log('옮길 수 있는 자료가 없어요 (차트 여러 개를 한 칸에 넣은 건 자동 배치만 돼요)', 'warn'); return; }
+    posEd = {bi, obj: L[L.length - 1].obj, drag: null};
+    let m = document.getElementById('pos-modal');
+    if (!m) {
+      m = document.createElement('div'); m.id = 'pos-modal';
+      m.style.cssText = 'position:fixed; inset:0; z-index:10000; background:rgba(0,0,0,.72); display:flex; align-items:center; justify-content:center; padding:16px;';
+      m.addEventListener('pointerdown', e => { if (e.target === m) closePosEditor(); });
+      document.body.appendChild(m);
+    }
+    m.style.display = 'flex';
+    drawPosEditor();
+  }
+  function closePosEditor() {
+    const m = document.getElementById('pos-modal'); if (m) m.style.display = 'none';
+    posEd = null; drawBroll();
+  }
+  function drawPosEditor() {
+    const m = document.getElementById('pos-modal'); if (!m || !posEd) return;
+    const b = brollModel[posEd.bi]; if (!b) return closePosEditor();
+    const L = posLayers(), cur = L.find(x => x.obj === posEd.obj);
+    const v = cur ? posSlotNow(cur) : null;
+    const pick = L.filter(x => x.obj).map(x => {
+      const li = L.indexOf(x), on = x.obj === posEd.obj, col = LANE_COLORS[x.lane % LANE_COLORS.length];
+      return `<button class="btn ${on ? 'btn-primary' : 'btn-ghost'}" style="padding:3px 9px; font-size:11px; border-left:4px solid ${col};"
+                onclick="posSelect(${li})">${escHtml(x.name || '자료')}${x.obj.custom ? ' 📍' : ''}</button>`;
+    }).join(' ');
+    const num = (k, val, step) => `<input type="number" step="${step}" value="${val}" onchange="posNum('${k}', this.value)"
+        style="width:74px; background:#000; border:1px solid var(--border); border-radius:var(--radius); color:var(--text);
+               font-family:var(--mono); font-size:12px; padding:4px 6px;" />`;
+    m.innerHTML = `<div style="background:var(--surface); border:1px solid var(--accent); border-radius:8px; padding:14px;
+                     display:flex; gap:16px; max-height:100%; overflow:auto; flex-wrap:wrap;">
+        <div id="pos-canvas">${previewHtml(b, POS_W, true)}</div>
+        <div style="width:250px; display:flex; flex-direction:column; gap:10px; font-size:12px;">
+          <div style="font-weight:600;">위치 · 크기 바꾸기 <span style="color:var(--muted); font-weight:400;">(이 문장에만 적용)</span></div>
+          <div style="color:var(--muted); line-height:1.6;">
+            자료를 <b>끌어서 옮기고</b>, 자료 위에서 <b>마우스 휠</b>로 크기를 바꿔요.<br>
+            숫자는 캡컷과 같은 값이에요 (크기 % · 위치 X · Y).<br>고른 자료는 잘 보이게 맨 위에 그려요 (실제 줄 순서는 그대로).</div>
+          <div style="display:flex; gap:4px; flex-wrap:wrap;">${pick}</div>
+          ${v ? `<div style="display:grid; grid-template-columns:auto 1fr; gap:6px 8px; align-items:center;">
+              <span>크기 %</span>${num('scale', (v.scale * 100).toFixed(1), 0.5)}
+              <span>위치 X</span>${num('x_px', Math.round(v.x_px), 1)}
+              <span>위치 Y</span>${num('y_px', Math.round(v.y_px), 1)}
+            </div>
+            <div style="color:${posEd.obj.custom ? 'var(--accent)' : 'var(--muted)'};">
+              ${posEd.obj.custom ? '📍 직접 정한 위치로 들어가요' : '지금은 자리 설정(' + escHtml(cur.slot.label || '자동') + ') 그대로예요'}</div>` : ''}
+          <div style="display:flex; gap:6px; flex-wrap:wrap; margin-top:auto;">
+            <button class="btn btn-ghost" style="padding:5px 10px; font-size:12px;" onclick="posReset()">↺ 원래 자리로</button>
+            <button class="btn btn-primary" style="padding:5px 14px; font-size:12px;" onclick="closePosEditor()">완료</button>
+          </div>
+        </div></div>`;
+  }
+  function posSelect(li) { const L = posLayers()[li]; if (L && L.obj) { posEd.obj = L.obj; drawPosEditor(); } }
+  function posEnsure(L) { if (!L.obj.custom) L.obj.custom = posSlotNow(L); return L.obj.custom; }
+  function posDown(ev, li) {
+    const L = posLayers()[li]; if (!L || !L.obj) return;
+    ev.preventDefault(); ev.stopPropagation();
+    posEd.obj = L.obj;
+    const c = posEnsure(L);
+    posEd.drag = {x: ev.clientX, y: ev.clientY, x0: c.x_px, y0: c.y_px};
+    drawPosEditor();
+  }
+  window.addEventListener('pointermove', ev => {
+    if (!posEd || !posEd.drag || !posEd.obj.custom) return;
+    const f = POS_W / SLOTS.canvas.w, d = posEd.drag, c = posEd.obj.custom;
+    // 화면에서 1px 움직이면 실제 1/f px → 캡컷 위치 숫자는 그 2배 (위로 가면 Y +)
+    c.x_px = Math.round(d.x0 + 2 * (ev.clientX - d.x) / f);
+    c.y_px = Math.round(d.y0 - 2 * (ev.clientY - d.y) / f);
+    if (!posEd.raf) posEd.raf = requestAnimationFrame(() => { if (posEd) { posEd.raf = 0; drawPosEditor(); } });
+  });
+  window.addEventListener('pointerup', () => { if (posEd && posEd.drag) { posEd.drag = null; drawPosEditor(); } });
+  function posWheel(ev, li) {
+    const L = posLayers()[li]; if (!L || !L.obj) return;
+    ev.preventDefault();
+    posEd.obj = L.obj;
+    const c = posEnsure(L);
+    c.scale = Math.max(0.05, Math.min(5, c.scale * (ev.deltaY < 0 ? 1.03 : 1 / 1.03)));
+    drawPosEditor();
+  }
+  function posNum(k, val) {
+    const L = posLayers().find(x => x.obj === posEd.obj); if (!L) return;
+    const c = posEnsure(L), n = parseFloat(val);
+    if (!isFinite(n)) return drawPosEditor();
+    if (k === 'scale') c.scale = Math.max(0.05, Math.min(5, n / 100)); else c[k] = Math.round(n);
+    drawPosEditor();
+  }
+  function posReset() { if (posEd && posEd.obj) { delete posEd.obj.custom; drawPosEditor(); } }
+  document.addEventListener('keydown', e => { if (e.key === 'Escape' && posEd) closePosEditor(); });
 
   // ── 추가 자료: 이 문장에 더 넣은 자료는 위 줄에 쌓인다 ──
   function extrasHtml(o) {
@@ -1526,7 +1628,7 @@
     const o = objById.get(oid); if (!o) return;
     o.extras = o.extras.filter(e => e.id !== eid); drawBroll();
   }
-  function extraPlace(id, v) { const e = objById.get(id); if (e) { e.place = v; drawBroll(); } }
+  function extraPlace(id, v) { const e = objById.get(id); if (e) { e.place = v; delete e.custom; drawBroll(); } }   // 자리를 새로 고르면 직접 옮긴 위치는 풀린다
   function extraBg(id, v) { const e = objById.get(id); if (e) { e.bg = v; drawBroll(); makeCutPreview(e); } }
 
   function brollAdd(o, paths) {
@@ -1542,6 +1644,7 @@
   function brollPlace(bi, ii, v) {
     const o = itemAt(bi, ii); if (!o) return;
     o.place = v;
+    delete o.custom;                     // 자리를 새로 고르면 직접 옮긴 위치는 풀린다
     if (!(o.no == null && v === 'chart_multi') && o.files.length > 1) {
       o.files = o.files.slice(0, 1);
       log(`'여러 개'가 아니라서 첫 파일 1개만 남겼습니다`, 'warn');
@@ -1762,7 +1865,7 @@
   let saveTimer = null, restoring = false;
   function packObj(o) {
     return {no: o.no ?? null, key: o.key ?? null, place: o.place, bg: o.bg, files: o.files, showAll: !!o.showAll,
-            blurOn: !!o.blur,
+            blurOn: !!o.blur, custom: o.custom || null,
             cut: o.cut || {}, extras: (o.extras || []).map(packObj)};
   }
   function saveWorkSoon() {
@@ -1774,7 +1877,7 @@
           at: Date.now(),
           script: document.getElementById('script-text').value,
           video: document.getElementById('video-path')?.value || '',
-          nums: [...numState.values()].filter(o => o.files.length || (o.extras || []).length || o.place !== 'auto' || o.bg !== 'none').map(packObj),
+          nums: [...numState.values()].filter(o => o.files.length || (o.extras || []).length || o.place !== 'auto' || o.bg !== 'none' || o.custom || o.blur).map(packObj),
           plain: plainSecs.map(packObj),
           unmatched,
         }));
@@ -1785,6 +1888,7 @@
     const o = reg({no: d.no, key: d.key ?? undefined, place: d.place || 'auto', bg: d.bg || 'none',
                    files: d.files || [], busy: 0, cut: d.cut || {}, showAll: !!d.showAll, blur: !!d.blurOn});   // 흐리게는 눌렀을 때만 (예전 저장분의 자동 켬은 무시)
     if (o.key === undefined) delete o.key;
+    if (d.custom && isFinite(d.custom.scale)) o.custom = d.custom;
     o.extras = (d.extras || []).map(unpackObj);
     return o;
   }
@@ -1864,8 +1968,8 @@
 
   function brollPayload() {
     return brollModel.map(b => ({items: b.items.map(i => ({
-      place: i.obj.place, bg: i.obj.bg, files: i.obj.files, blur: !!i.obj.blur,
-      extras: (i.obj.extras || []).map(e => ({place: e.place, bg: e.bg, files: e.files})),
+      place: i.obj.place, bg: i.obj.bg, files: i.obj.files, blur: !!i.obj.blur, custom: i.obj.custom || null,
+      extras: (i.obj.extras || []).map(e => ({place: e.place, bg: e.bg, files: e.files, custom: e.custom || null})),
     }))}));
   }
 
