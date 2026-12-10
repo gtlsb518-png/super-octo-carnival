@@ -277,9 +277,12 @@ def snap_us_to_frame(us: int) -> int:
 def detect_silence(video_path: Path, noise_db: float = -40.0, min_silence_sec: float = 0.5,
                    total_duration: float | None = None, gain_db: float = 0.0) -> list[dict]:
     # gain_db: 소리를 먼저 그만큼 키운 뒤 무음을 잰다 (사용자: "17dB 키우고 난 후에 컷편집")
+    # ※ 임계값(noise_db)은 '원래 소리' 기준으로 맞춘 값이라 키운 만큼 같이 올린다.
+    #   (처음엔 키운 소리에 -30dB 를 그대로 써서 숨소리·잡음까지 말로 잡혀 컷이 거의 안 됐다 — 사용자 보고 2026-12)
     gain = f"volume={gain_db}dB," if gain_db else ""
+    thr = noise_db + (gain_db or 0.0)
     cmd = ["ffmpeg", "-i", str(video_path),
-           "-af", f"{gain}silencedetect=noise={noise_db}dB:d={min_silence_sec}",
+           "-af", f"{gain}silencedetect=noise={thr}dB:d={min_silence_sec}",
            "-f", "null", "-"]
     result = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace")
     output = result.stderr
@@ -939,6 +942,52 @@ def drop_rare_latin(segments: list[dict], script_tokens: set[str] | None = None)
             seg["words"] = ws
             seg["text"] = " ".join(x["word"] for x in ws)
     return n_drop
+
+
+def _is_rare_syllable(ch: str) -> bool:
+    """자주 쓰는 한글 2,350자(KS X 1001)에 없는 글자 — 걳·걻·뻇 처럼 더듬은 소리를 잘못 받아쓴 것."""
+    if not ("\uac00" <= ch <= "\ud7a3"):
+        return False
+    try:
+        return len(ch.encode("euc-kr")) != 2
+    except UnicodeEncodeError:
+        return True
+
+
+def drop_odd_syllable_words(segments: list[dict], script_text: str = "") -> int:
+    """
+    이상한 글자(잘 안 쓰는 한글)가 들어간 말을 지운다 (사용자 보고 2026-12: '걳는 걸', '로뻇 눈을').
+    대본에 그 글자가 있으면 진짜 쓰는 말이니 남긴다. 반환: 지운 단어 수
+    """
+    allowed = {ch for ch in script_text if _is_rare_syllable(ch)}
+    n = 0
+    for seg in segments:
+        ws = seg.get("words") or []
+        keep = [w for w in ws if not any(_is_rare_syllable(c) and c not in allowed for c in w["word"])]
+        if len(keep) != len(ws):
+            n += len(ws) - len(keep)
+            seg["words"] = keep
+            seg["text"] = " ".join(x["word"] for x in keep)
+    return n
+
+
+def drop_tiny_repeat_hallucination(segments: list[dict], max_sec: float = 0.6, min_count: int = 3) -> int:
+    """
+    아주 짧은 클립(숨소리·잡음)에서 똑같은 말이 여러 번 나오면 환각으로 보고 지운다.
+    사용자 보고 2026-12: 0.3~0.5초 클립마다 '에스피지,' (대본에 있는 말을 지어냄).
+    반환: 비운 클립 수
+    """
+    from collections import Counter
+    norm = lambda t: re.sub(r"[^0-9A-Za-z가-힣]", "", t or "")
+    tiny = [s for s in segments if s.get("words") and (s["end"] - s["start"]) <= max_sec and norm(s.get("text"))]
+    cnt = Counter(norm(s["text"]) for s in tiny)
+    bad = {t for t, c in cnt.items() if c >= min_count}
+    n = 0
+    for s in tiny:
+        if norm(s["text"]) in bad:
+            s["words"], s["text"] = [], ""
+            n += 1
+    return n
 
 
 _INNER_COMMA_RE = re.compile(r"(?<=[가-힣0-9A-Za-z]),(?=[가-힣A-Za-z])")
@@ -4506,7 +4555,7 @@ async def process_video(
                 else:
                     yield f"data: {json.dumps({'step': 'silence', 'msg': f'⚠ 소리 분석 실패 → 설정값 {db_used}dB 사용'})}\n\n"
 
-            _g = f'소리 +{gain_db:g}dB 키운 뒤 · ' if gain_db else ''
+            _g = f'소리 +{gain_db:g}dB 키운 뒤(기준도 같이 +{gain_db:g}) · ' if gain_db else ''
             yield f"data: {json.dumps({'step': 'silence', 'msg': f'무음 구간 감지 중... ({_g}{db_used}dB / {min_silence}s)'})}\n\n"
             silences = detect_silence(level_wav or video, db_used, min_silence,
                                       total_duration=duration, gain_db=gain_db)
@@ -4589,6 +4638,12 @@ async def process_video(
                     msg_h = f"상투 문구 환각 제거 {n_halluc}개 (시청해주셔서 감사합니다 등)"
                     yield f"data: {json.dumps({'step': 'asr', 'msg': msg_h})}\n\n"
 
+                n_odd = drop_odd_syllable_words(raw_subs, script_text)
+                if n_odd:
+                    yield f"data: {json.dumps({'step': 'asr', 'msg': f'이상한 글자 받아쓰기 제거 {n_odd}개 (걳·뻇 등)'})}\n\n"
+                n_tiny = drop_tiny_repeat_hallucination(raw_subs)
+                if n_tiny:
+                    yield f"data: {json.dumps({'step': 'asr', 'msg': f'짧은 잡음 클립의 같은 말 반복 환각 제거 {n_tiny}개'})}\n\n"
                 n_rare = drop_rare_latin(raw_subs, {w.lower() for w in script_text.split()})
                 if n_rare:
                     msg_r = f"한 번만 나온 영문 환각 제거 {n_rare}개 (QUES 등)"
