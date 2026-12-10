@@ -1086,7 +1086,7 @@
   }
 
   // 끌어다 놓은 것에서 파일 꺼내기 — 폴더를 통째로 놓아도 안의 영상·이미지를 다 꺼낸다
-  const MEDIA_RE = /\.(jpe?g|png|webp|bmp|gif|heic|tiff?|avif|mp4|mov|avi|mkv|webm|m4v)$/i;
+  const MEDIA_RE = /\.(jpe?g|png|webp|bmp|gif|heic|heif|tiff?|avif|jfif|jpe|pjpeg|pjp|apng|ico|dib|mp4|mov|avi|mkv|webm|m4v)$/i;
   function droppedFiles(ev) {
     // ※ entry 는 이벤트 안에서 바로 꺼내야 한다 (await 뒤에는 비어 버림)
     const entries = [...(ev.dataTransfer?.items || [])].map(it => it.webkitGetAsEntry && it.webkitGetAsEntry()).filter(Boolean);
@@ -1184,7 +1184,8 @@
                font-family:var(--mono); font-size:12px; padding:4px 6px; margin-left:4px;">${opts}</select></label>`;
   }
 
-  const IMG_EXTS = ['.jpg', '.jpeg', '.png', '.webp', '.bmp', '.gif', '.heic', '.tif', '.tiff', '.avif'];
+  const IMG_EXTS = ['.jpg', '.jpeg', '.png', '.webp', '.bmp', '.gif', '.heic', '.heif', '.tif', '.tiff', '.avif',
+                    '.jfif', '.jpe', '.pjpeg', '.pjp', '.apng', '.ico', '.dib'];
   const isImg = p => IMG_EXTS.some(e => p.toLowerCase().endsWith(e));
 
   // 이미지일 때만: 배경 그대로 / 배경제거 / 배경제거 + 흰 테두리
@@ -1988,7 +1989,7 @@
       sel.innerHTML = d.projects.map(p => {
         const dur = p.duration ? `${Math.floor(p.duration / 60)}:${String(Math.round(p.duration % 60)).padStart(2, '0')}` : '';
         const when = new Date(p.mtime * 1000).toLocaleString();
-        return `<option value="${escHtml(p.name)}" ${p.name === keep ? 'selected' : ''}>${escHtml(p.name)}  ·  ${dur}  ·  ${when} 수정${p.has_backup ? '  · 되돌리기 가능' : ''}</option>`;
+        return `<option value="${escHtml(p.name)}" ${p.name === keep ? 'selected' : ''}>${escHtml(p.name)}  ·  ${dur}  ·  ${when} 수정${p.backups ? `  · ↩ 되돌리기 ${p.backups}번 가능` : ''}</option>`;
       }).join('');
     } catch (e) { sel.innerHTML = '<option value="">목록을 못 불러왔어요 — 프로그램(서버)이 켜져 있는지 확인</option>'; }
   }
@@ -2017,7 +2018,10 @@
   async function restoreBroll() {
     const project = document.getElementById('cc-project').value;
     if (!project) { log('캡컷 프로젝트를 먼저 고르세요', 'warn'); return; }
-    if (!confirm(`'${project}'을(를) 마지막으로 자료 넣기 전 상태로 되돌릴까요?\n(캡컷은 꺼 두세요)`)) return;
+    const opt = document.getElementById('cc-project').selectedOptions[0];
+    const nb = (opt && /되돌리기 (\d+)번/.exec(opt.textContent) || [])[1];
+    if (!nb) { log(`'${project}'에는 되돌릴 백업이 없어요 (자료 넣기를 한 적이 없는 프로젝트)`, 'warn'); return; }
+    if (!confirm(`'${project}'을(를) 마지막으로 자료 넣기 전 상태로 되돌릴까요?\n(되돌리기 ${nb}번 가능 · 한 번 누를 때마다 한 단계씩 · 캡컷은 꺼 두세요)`)) return;
     try {
       const r = await (await fetch('/api/restore-broll', {method: 'POST', headers: {'Content-Type': 'application/json'},
         body: JSON.stringify({project})})).json();

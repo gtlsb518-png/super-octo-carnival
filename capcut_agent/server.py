@@ -2868,7 +2868,9 @@ def _make_matting(remove_bg: bool, stroke: bool, stroke_size: float = 0.15,
 
 
 # 이미지로 취급할 확장자 (나머지는 영상으로 간주)
-IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".webp", ".bmp", ".gif", ".heic", ".tif", ".tiff", ".avif"}
+# 인터넷에서 받은 이미지 확장자 전부 (사용자 요청 2026-12: jfif 등). jpg/png 가 아니면 PNG 사본으로 바꿔 넣는다
+IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".webp", ".bmp", ".gif", ".heic", ".heif", ".tif", ".tiff", ".avif",
+              ".jfif", ".jpe", ".pjpeg", ".pjp", ".apng", ".ico", ".dib"}
 IMAGE_SOURCE_DUR_US = 10_800_000_000   # 이미지 material의 소스 길이 (3시간, CapCut 관례)
 DEFAULT_IMAGE_DUR_SEC = 3.0            # 이미지 1장 타임라인 기본 노출 시간
 
@@ -4792,7 +4794,7 @@ def _pick_files_windows(multi: bool, title: str, filt: str) -> list[str]:
 
 _VIDEO_FILTER = "영상 파일|*.mp4;*.mov;*.avi;*.mkv;*.webm;*.m4v|모든 파일|*.*"
 _MEDIA_FILTER = ("영상·이미지|*.mp4;*.mov;*.avi;*.mkv;*.webm;*.m4v;"
-                 "*.jpg;*.jpeg;*.png;*.webp;*.bmp;*.gif;*.heic;*.avif|모든 파일|*.*")
+                 "*.jpg;*.jpeg;*.png;*.webp;*.bmp;*.gif;*.heic;*.heif;*.tif;*.tiff;*.avif;*.jfif;*.jpe;*.pjpeg;*.pjp;*.apng;*.ico;*.dib|모든 파일|*.*")
 
 
 # 파일 선택 창은 '닫힐 때까지 기다리는' 블로킹 작업이다. async 함수에서 그냥 부르면
@@ -4829,7 +4831,10 @@ async def get_thumb(path: str, w: int = 320):
         raise HTTPException(404, "파일을 찾을 수 없습니다.")
 
     if p.suffix.lower() in IMAGE_EXTS:
-        return FileResponse(p)
+        # 브라우저가 못 보여주는 형식(heic·tif·jfif 등)은 PNG 사본으로 보여준다
+        if p.suffix.lower() in (".jpg", ".jpeg", ".png", ".webp", ".gif", ".bmp", ".avif"):
+            return FileResponse(p)
+        return FileResponse(prepare_image_for_capcut(p))
 
     import tempfile
     w = max(160, min(int(w), 1280))           # 마우스 올렸을 때 크게 보려고 크기를 받는다
@@ -4968,6 +4973,7 @@ async def build_sequence(request: Request):
 # ══════════════════════════════════════════════════════════
 AGENT_TRACK_NAME = "CapCut Agent 자료"
 BACKUP_DIR = OUTPUT_DIR / "backups"
+BACKUP_KEEP = 30     # 프로젝트마다 남겨 두는 백업 수 (사용자 요청 2026-12: 10번 이상 되돌리기, 껐다 켜도)
 
 
 def capcut_projects_root() -> Path:
@@ -5102,8 +5108,9 @@ async def capcut_projects():
             except Exception:
                 pass
             bdir = BACKUP_DIR / d.name
+            nb = sum(1 for x in bdir.iterdir() if x.is_dir()) if bdir.exists() else 0
             rows.append({"name": d.name, "mtime": f.stat().st_mtime, "duration": dur / 1e6,
-                         "has_backup": bdir.exists() and any(bdir.iterdir())})
+                         "has_backup": nb > 0, "backups": nb})
     rows.sort(key=lambda r: -r["mtime"])
     return JSONResponse({"root": str(root), "projects": rows[:80]})
 
@@ -5193,6 +5200,10 @@ async def apply_broll(request: Request):
         dst = bdir / f.relative_to(proj)
         dst.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(f, dst)
+    # 백업이 너무 쌓이면 가장 오래된 것부터 지운다 (최근 BACKUP_KEEP 번은 항상 되돌릴 수 있음)
+    olds = sorted(d for d in (BACKUP_DIR / proj.name).iterdir() if d.is_dir())
+    for d in olds[:-BACKUP_KEEP]:
+        shutil.rmtree(d, ignore_errors=True)
     out = json.dumps(dc, ensure_ascii=False, separators=(",", ":"))
     for f in files:
         tmp = f.with_name(f.name + ".agent_tmp")
@@ -5219,7 +5230,8 @@ async def restore_broll(request: Request):
         dst.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(f, dst)
     shutil.rmtree(last)            # 한 번 되돌린 백업은 지운다 (또 누르면 그 전 백업으로)
-    return JSONResponse({"success": True, "msg": f"{last.name} 백업으로 되돌렸어요", "left": len(backs) - 1})
+    when = f"{last.name[4:6]}/{last.name[6:8]} {last.name[9:11]}:{last.name[11:13]}:{last.name[13:15]}"
+    return JSONResponse({"success": True, "msg": f"{when}에 자료 넣기 전 상태로 되돌렸어요", "left": len(backs) - 1})
 
 
 @app.post("/api/copy-to-capcut/{draft_name}")
