@@ -344,6 +344,15 @@ def run_broll():
             [{"start": 0, "end": 1, "text": "걳는 걸 도와주", "words": [{"word": "걳는"}, {"word": "걸"}, {"word": "도와주"}]},
              {"start": 1, "end": 2, "text": "로봇 로뻇 눈을", "words": [{"word": "로봇"}, {"word": "로뻇"}, {"word": "눈을"}]}])
          == ["걸 도와주", "로봇 눈을"], "이상한 글자 받아쓰기 지우기"),
+        # 말 다시 시작한 앞부분(엔지) 지우기: '삼성이 / 삼성이 주가 / 삼성이 주가 반영이 됐어' → 마지막만
+        ((lambda sg: (S.split_clips_at_repeats([(0, 2.5, 0, 2_500_000)], sg, 0.2, True)[0], sg[0]["text"]))(
+            [{"start": 0, "end": 2.5, "text": "", "words": [{"word": w, "start": i * 0.35, "end": i * 0.35 + 0.3}
+              for i, w in enumerate("삼성이 삼성이 주가 삼성이 주가 반영이 됐어".split())]}])[1]
+         == "삼성이 주가 반영이 됐어", "말 다시 시작한 앞부분 지우기"),
+        (S.split_clips_at_repeats([(0, 2.5, 0, 2_500_000)],
+            [{"start": 0, "end": 2.5, "text": "", "words": [{"word": w, "start": i * 0.35, "end": i * 0.35 + 0.3}
+              for i, w in enumerate("삼성이 삼성이 주가 삼성이 주가 반영이 됐어".split())]}], 0.2, False)[0][0][0] == 0,
+         "끄면 예전처럼 자르기만"),
         (S._media_segment_dict("a", "b", 0, 1, 0, True, {"scale": 0.79, "x": 0, "y": 0})["uniform_scale"]["value"] == 1.0
          and S._media_segment_dict("a", "b", 0, 1, 0, True, {"scale": 0.79, "x": 0, "y": 0})["clip"]["scale"] == {"x": 0.79, "y": 0.79},
          "자료 크기는 clip.scale 에만 (uniform 1.0 — 캡컷에서 고칠 때 찌그러짐 방지)"),

@@ -483,7 +483,9 @@ def drop_restart_tails(segments: list[dict], max_words: int = 2, max_chars: int 
 
 def split_clips_at_repeats(keep_ranges: list[tuple[float, float, int, int]],
                            segments: list[dict],
-                           min_part_sec: float = 0.20
+                           min_part_sec: float = 0.20,
+                           drop_restarts: bool = False,
+                           drop_log: list[str] | None = None
                            ) -> tuple[list[tuple[float, float, int, int]], int]:
     """
     한 영상 클립 안에서 같은 말이 바로 이어서 반복되면(= 엔지 재촬영),
@@ -497,6 +499,7 @@ def split_clips_at_repeats(keep_ranges: list[tuple[float, float, int, int]],
     """
     cut_src: list[tuple[float, float]] = []
     n_split = 0
+    drops: list[tuple[float, float]] = []      # drop_restarts: 지울 엔지 앞부분 (원본 초)
     for i, (ks, ke, _s, _e) in enumerate(keep_ranges):
         words = (segments[i].get("words") or []) if i < len(segments) else []
         nz = [_norm_token(w["word"]) for w in words]
@@ -522,6 +525,7 @@ def split_clips_at_repeats(keep_ranges: list[tuple[float, float, int, int]],
                 if flat[a:b] == flat[b:b + k]:
                     hit = q
                     break
+            restart = hit is not None
             # ② 같은 어절이 바로 뒤/두세 어절 안에 다시 나오는 경우
             #    '받아 | 받아',  '올해 예상은 | 올해 이상은'
             if hit is None and len(nz[p]) >= 2:   # 1글자('이','다')는 우연히 겹쳐서 제외
@@ -535,6 +539,18 @@ def split_clips_at_repeats(keep_ranges: list[tuple[float, float, int, int]],
             t = snap_to_frame((words[hit - 1].get("end", ks) + words[hit].get("start", ke)) / 2)
             if ks + min_part_sec <= t <= ke - min_part_sec:
                 cuts.append(t)
+                # 말을 다시 시작한 앞부분(엔지) 지우기 — '삼성이 | 삼성이 주가 | 삼성이 주가 반영이…'
+                #   → 마지막에 끝까지 한 테이크만 남긴다 (사용자 요청 2026-12). ①(글자 그대로 다시 시작)만.
+                if drop_restarts and restart:
+                    d0 = ks if p == 0 else snap_to_frame((words[p - 1].get("end", ks) + words[p].get("start", ks)) / 2)
+                    if d0 - ks < min_part_sec:
+                        d0 = ks
+                    elif d0 not in cuts:
+                        cuts.append(d0)
+                    drops.append((d0, t))
+                    if drop_log is not None:
+                        drop_log.append(" ".join(w["word"] for w in words[:hit]
+                                                 if d0 <= (w.get("start", 0) + w.get("end", 0)) / 2 <= t))
             p = hit                     # 반복 구간 안에서 또 자르지 않게 건너뛴다
         prev = ks
         for t in sorted(set(cuts)):
@@ -544,6 +560,18 @@ def split_clips_at_repeats(keep_ranges: list[tuple[float, float, int, int]],
                 n_split += 1
         cut_src.append((prev, ke))
 
+    if drops:
+        # 지운 구간의 말은 자막에서도 뺀다 (안 빼면 옆 클립 자막으로 붙어 버림)
+        inside = lambda w: any(d0 - 1e-6 <= (w.get("start", 0) + w.get("end", w.get("start", 0))) / 2 <= d1 + 1e-6
+                               for d0, d1 in drops)
+        for seg in segments:
+            ws = seg.get("words") or []
+            keep = [w for w in ws if not inside(w)]
+            if len(keep) != len(ws):
+                seg["words"] = keep
+                seg["text"] = " ".join(w["word"] for w in keep)
+        cut_src = [(a, b) for a, b in cut_src
+                   if not any(d0 - 0.02 <= a and b <= d1 + 0.02 for d0, d1 in drops)]   # 통째로 엔지인 조각만
     out: list[tuple[float, float, int, int]] = []
     tl = 0
     for a, b in cut_src:
@@ -4443,6 +4471,7 @@ async def process_video(
     max_sub_chars: int = MAX_SUBTITLE_CHARS,
     sub_y: float | None = None,  # 자막 위치 (draft 값, 예: -0.1941). 없으면 화면 비율 기본값
     gain_db: float = 17.0,       # 소리를 이만큼 키운 뒤 컷편집 (사용자 지정 2026-12: 17dB). 0이면 그대로
+    ng_restart: bool = True,     # 한 클립 안에서 말을 다시 시작한 앞부분(엔지) 지우기
 ):
     # POST body(JSON)로 대본 + 이어붙일 파일 목록을 받는다:
     #   {"script": "...", "append_files": ["C:/a.mp4", "C:/b.jpg"], "image_dur": 3.0}
@@ -4657,8 +4686,12 @@ async def process_video(
                     yield f"data: {json.dumps({'step': 'asr', 'msg': f'다음 클립과 겹치는 말끝 {n_tail}곳 정리'})}\n\n"
                 # '짧은 클립 버리기'를 켰으면 그보다 짧은 조각은 만들지 않는다
                 # (조각을 지우면 말이 사라지므로 아예 그 자리에서 자르지 않음)
+                _ng_log: list[str] = []
                 keep_ranges, n_cut = split_clips_at_repeats(keep_ranges, raw_subs,
-                                                            max(0.20, min_clip))
+                                                            max(0.20, min_clip), ng_restart, _ng_log)
+                if _ng_log:
+                    _ex = ' / '.join(_ng_log[:4]) + (' …' if len(_ng_log) > 4 else '')
+                    yield f"data: {json.dumps({'step': 'asr', 'msg': f'말 다시 시작한 앞부분(엔지) {len(_ng_log)}곳 지움: {_ex}'})}\n\n"
                 if n_cut:
                     yield f"data: {json.dumps({'step': 'asr', 'msg': f'같은 말이 반복된 자리에서 클립 {n_cut}번 잘랐습니다 → 클립 {len(keep_ranges)}개'})}\n\n"
 

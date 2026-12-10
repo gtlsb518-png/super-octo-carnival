@@ -385,6 +385,15 @@
         같은 말이 연달아 2번 이상 나올 때만 동작합니다. 긴 테이크는 여러 개라도
         전부 남겨서 직접 고르실 수 있게 합니다. (자막 켜야 동작 — 말 내용으로 판단)
       </div>
+      <label style="display:flex; align-items:center; gap:8px; cursor:pointer; font-size:12px; margin-top:12px;">
+        <input type="checkbox" id="ng-restart" checked style="accent-color:var(--accent);"
+          onchange="try{localStorage.setItem('ng-restart', this.checked ? '1' : '0')}catch(e){}" />
+        <span>✂ 말 다시 시작한 앞부분(엔지) 지우기 — 한 클립 안에서 쉬지 않고 다시 말한 것</span>
+      </label>
+      <div style="font-size:11px; color:var(--dim); margin-top:6px; line-height:1.6; padding-left:22px;">
+        예) "삼성이 / 삼성이 주가 / 삼성이 주가 반영이 됐어" → 마지막 "삼성이 주가 반영이 됐어"만 남김.
+        앞말을 글자 그대로 다시 시작했을 때만 지워요 ("받아 받아" 같은 건 자르기만). (자막 켜야 동작)
+      </div>
     </div>
   </div>
 
@@ -882,7 +891,7 @@
     const ngShort = chk('ng-on') ? num('ng-short', 1.5) : 0;
 
     const xhr = new XMLHttpRequest();
-    xhr.open('POST', `/api/process?video_path=${encoded}&noise_db=${noiseDb}&min_silence=${minSil}&use_subtitle=${useSub}&ratio=${encodeURIComponent(ratio)}&max_sub_chars=${maxChars}${ratio === '9:16' ? '&sub_y=' + subYNorm() : ''}&head_trim=${headTrim}&tail_trim=${tailTrim}&min_clip=${minClip}&ng_short=${ngShort}&auto_noise=${autoNoise}&gain_db=${Math.max(0, Math.min(20, val('gain-db', 17)))}`);
+    xhr.open('POST', `/api/process?video_path=${encoded}&noise_db=${noiseDb}&min_silence=${minSil}&use_subtitle=${useSub}&ratio=${encodeURIComponent(ratio)}&max_sub_chars=${maxChars}${ratio === '9:16' ? '&sub_y=' + subYNorm() : ''}&head_trim=${headTrim}&tail_trim=${tailTrim}&min_clip=${minClip}&ng_short=${ngShort}&ng_restart=${chk('ng-restart', true)}&auto_noise=${autoNoise}&gain_db=${Math.max(0, Math.min(20, val('gain-db', 17)))}`);
 
     xhr.setRequestHeader('Content-Type', 'application/json');
 
@@ -1375,6 +1384,7 @@
   (function initSubY() {
     try { const v = localStorage.getItem('sub-y'); if (v !== null) document.getElementById('sub-y').value = v; } catch (e) {}
     try { const v = localStorage.getItem('gain-db'); if (v !== null) document.getElementById('gain-db').value = v; } catch (e) {}
+    try { const v = localStorage.getItem('ng-restart'); if (v !== null) document.getElementById('ng-restart').checked = v === '1'; } catch (e) {}
     try { document.getElementById('broll-in-cut').checked = localStorage.getItem('broll-in-cut') === '1'; } catch (e) {}
   })();
 
