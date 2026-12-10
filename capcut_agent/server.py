@@ -300,30 +300,6 @@ def detect_silence(video_path: Path, noise_db: float = -40.0, min_silence_sec: f
             result_list.append({"start": s_snap, "end": e_snap, "duration": round(e_snap - s_snap, 4)})
     return result_list
 
-SOFT_EXT_MAX = 0.5   # 작은 목소리 살리기: 말 앞뒤로 최대 이만큼(초)까지 늘린다
-
-
-def soften_silences(silences: list[dict], low_silences: list[dict], min_silence_sec: float) -> list[dict]:
-    """
-    작은 목소리 살리기 (사용자 보고 2026-12: '목소리가 커졌다 작아지는 부분에서 필요한 내용인데도 잘림').
-    무음 기준(-30)으로 잡힌 무음 안에서, 더 낮은 기준(-40)으로도 무음인 곳만 실제로 자른다.
-    → 말끝이 작아지거나 작게 시작하는 부분(-40 ~ -30)은 말로 보고 살린다. 대신 한쪽에 최대 SOFT_EXT_MAX 초까지만.
-    낮은 기준에서 무음이 하나도 없으면(방 소음이 큼) 원래대로 자른다.
-    """
-    out = []
-    for s in silences:
-        a, b = s["start"], s["end"]
-        lows = [x for x in low_silences if x["end"] > a and x["start"] < b]
-        if not lows:
-            out.append(s)
-            continue
-        na = min(max(a, lows[0]["start"]), a + SOFT_EXT_MAX)
-        nb = max(min(b, lows[-1]["end"]), b - SOFT_EXT_MAX)
-        if nb - na >= min_silence_sec:
-            out.append({"start": round(na, 4), "end": round(nb, 4), "duration": round(nb - na, 4)})
-    return out
-
-
 def extract_audio_wav(video_path: Path) -> Path | None:
     """무음 분석용으로 오디오만 작은 wav로 뽑는다 (여러 번 검사해도 빠르게)."""
     import tempfile
@@ -3873,72 +3849,6 @@ def _finalize_draft(output_dir: Path, draft_name: str, ratio: str, canvas: dict,
     return draft_dir
 
 
-def _separated_audio(video_segments: list[dict], video_mat_id: str, video_str: str, name: str,
-                     total_us: int, volume: float) -> tuple[list[dict], dict]:
-    """
-    영상 소리를 오디오 줄로 분리 (사용자가 캡컷에서 '오디오 분리'한 draft 그대로, 2026-12 C4539 샘플).
-    영상 클립마다 같은 구간의 오디오 클립(video_original_sound)을 하나씩 만든다. 볼륨(+17dB 등)은 오디오 쪽에.
-    반환: (오디오 세그먼트들, {재료 이름: [재료…]})
-    """
-    mats = {"audios": [], "speeds": [], "placeholder_infos": [], "beats": [],
-            "sound_channel_mappings": [], "vocal_separations": []}
-    segs = []
-    U = lambda: str(uuid.uuid4()).upper()
-    for vs in video_segments:
-        am, sp, ph, bt, sc, vsep = U(), U(), U(), U(), U(), U()
-        mats["audios"].append({
-            "id": am, "unique_id": "", "type": "video_original_sound", "name": name, "duration": total_us,
-            "path": video_str, "category_name": "", "wave_points": [], "music_id": video_mat_id, "app_id": 0,
-            "text_id": "", "tone_type": "", "source_platform": 0, "video_id": video_mat_id, "effect_id": "",
-            "resource_id": "", "third_resource_id": "", "category_id": "", "intensifies_path": "", "formula_id": "",
-            "check_flag": 1, "team_id": "", "local_material_id": "", "tone_speaker": "", "mock_tone_speaker": "",
-            "tone_effect_id": "", "tone_effect_name": "", "tone_platform": "", "cloned_model_type": "",
-            "tone_category_id": "", "tone_category_name": "", "tone_second_category_id": "",
-            "tone_second_category_name": "", "tone_emotion_name_key": "", "tone_emotion_style": "",
-            "tone_emotion_role": "", "tone_emotion_selection": "", "tone_emotion_scale": 0.0, "moyin_emotion": "",
-            "request_id": "", "query": "", "search_id": "", "sound_separate_type": "", "is_text_edit_overdub": False,
-            "is_ugc": False, "is_ai_clone_tone": False, "is_ai_clone_tone_post": False, "source_from": "",
-            "copyright_limit_type": "none", "aigc_history_id": "", "aigc_item_id": "", "music_source": "",
-            "pgc_id": "", "pgc_name": "", "similiar_music_info": {"original_song_id": "", "original_song_name": ""},
-            "ai_music_type": 0, "ai_music_enter_from": "", "lyric_type": 0, "tts_task_id": "",
-            "tts_generate_scene": "", "ai_music_generate_scene": 0,
-            "tts_benefit_info": {"benefit_type": "none", "benefit_log_id": "", "benefit_log_extra": "", "benefit_amount": -1},
-            "tts_language_info": None, "is_ai_generate_content": False, "aigc_audio_type": "none",
-            "aigc_audio_generate_info": None})
-        mats["speeds"].append({"id": sp, "type": "speed", "mode": 0, "speed": 1.0, "curve_speed": None})
-        mats["placeholder_infos"].append({"id": ph, "type": "placeholder_info", "meta_type": "none", "res_path": "",
-                                          "res_text": "", "error_path": "", "error_text": ""})
-        mats["beats"].append({"id": bt, "type": "beats", "enable_ai_beats": False, "gear": 404, "gear_count": 0,
-                              "mode": 404, "user_beats": [], "user_delete_ai_beats": None,
-                              "ai_beats": {"melody_url": "", "melody_path": "", "beats_url": "", "beats_path": "",
-                                           "melody_percents": [0.6], "beat_speed_infos": []}})
-        mats["sound_channel_mappings"].append({"id": sc, "type": "none", "audio_channel_mapping": 0,
-                                               "is_config_open": False})
-        mats["vocal_separations"].append({"id": vsep, "type": "vocal_separation", "choice": 0, "removed_sounds": [],
-                                          "time_range": None, "production_path": "", "final_algorithm": "",
-                                          "enter_from": ""})
-        segs.append({
-            "id": U(), "source_timerange": dict(vs["source_timerange"]),
-            "target_timerange": dict(vs["target_timerange"]),
-            "render_timerange": {"start": 0, "duration": 0}, "desc": "", "state": 0, "speed": 1.0,
-            "is_loop": False, "is_tone_modify": False, "reverse": False, "intensifies_audio": False,
-            "cartoon": False, "volume": volume, "last_nonzero_volume": 1.0, "clip": None, "uniform_scale": None,
-            "material_id": am, "extra_material_refs": [sp, ph, bt, sc, vsep], "render_index": 0,
-            "keyframe_refs": [], "enable_lut": False, "enable_adjust": False, "enable_hsl": False, "visible": True,
-            "group_id": "", "enable_color_curves": True, "enable_hsl_curves": True, "track_render_index": 2,
-            "hdr_settings": None, "hdr_vivid_settings": None, "enable_color_wheels": True, "track_attribute": 0,
-            "is_placeholder": False, "template_id": "", "enable_smart_color_adjust": False,
-            "template_scene": "default", "common_keyframes": [], "caption_info": None,
-            "responsive_layout": {"enable": False, "target_follow": "", "size_layout": 0,
-                                  "horizontal_pos_layout": 0, "vertical_pos_layout": 0},
-            "enable_color_match_adjust": False, "enable_color_correct_adjust": False, "enable_adjust_mask": False,
-            "raw_segment_id": "", "lyric_keyframes": None, "enable_video_mask": True,
-            "digital_human_template_group_id": "", "color_correct_alg_result": "", "source": "segmentsourcenormal",
-            "enable_mask_stroke": False, "enable_mask_shadow": False, "enable_color_adjust_pro": False,
-            "segment_color_tag": "", "lumi_occlusion": None})
-    return segs, mats
-
-
 def build_draft(
     video_path: Path,
     silences: list[dict],
@@ -4194,13 +4104,6 @@ def build_draft(
         })
     tracks.extend(overlay_tracks)
 
-    # ── 오디오 분리 (사용자 요청 2026-12: "오디오는 이렇게 되야해" — 캡컷 '오디오 분리' 상태 그대로) ──
-    #   영상 클립마다 같은 구간 오디오 클립, 볼륨(+17dB)은 오디오 줄에. 영상 재료에 has_sound_separated
-    audio_segs, audio_mats = _separated_audio(segments, material_id, video_str, video_path.stem, total_us, main_vol)
-    if audio_segs:
-        tracks.append({"attribute": 0, "flag": 0, "id": str(uuid.uuid4()).upper(),
-                       "is_default_name": True, "name": "", "segments": audio_segs, "type": "audio"})
-
     # ── platform ─────────────────────────────────────────
     platform = {
         "os": "windows", "os_version": "10.0.26200",
@@ -4244,8 +4147,7 @@ def build_draft(
                 "duration": total_us, "width": src_width, "height": src_height,
                 "material_name": video_path.name,
                 "category_id": "", "category_name": "local",
-                "has_audio": True, "has_sound_separated": bool(audio_segs),
-                "source": "none", "source_platform": 0,
+                "has_audio": True, "source": "none", "source_platform": 0,
                 "is_ai_generate_content": False, "is_copyright": False,
                 "is_text_edit_overdub": False, "is_unified_beauty_mode": False,
                 "local_id": "", "local_material_id": "", "origin_material_id": "",
@@ -4277,21 +4179,20 @@ def build_draft(
                                     "path": "", "time_range": None}
             }] + extra_materials,
             "texts": text_materials,
-            "tail_leaders": [], "audios": audio_mats["audios"], "images": [],
+            "tail_leaders": [], "audios": [], "images": [],
             "effects": [], "stickers": [], "canvases": [], "transitions": [],
-            "audio_effects": [], "audio_fades": [], "beats": audio_mats["beats"],
-            "material_animations": anim_materials, "placeholders": [],
-            "placeholder_infos": audio_mats["placeholder_infos"],
-            "speeds": audio_mats["speeds"], "common_mask": [], "chromas": [], "text_templates": [],
+            "audio_effects": [], "audio_fades": [], "beats": [],
+            "material_animations": anim_materials, "placeholders": [], "placeholder_infos": [],
+            "speeds": [], "common_mask": [], "chromas": [], "text_templates": [],
             "realtime_denoises": [], "audio_pannings": [], "audio_pitch_shifts": [],
             "video_trackings": [], "hsl": [], "drafts": [], "color_curves": [],
             "hsl_curves": [], "primary_color_wheels": [], "log_color_wheels": [],
             "video_effects": broll_effects, "audio_balances": [], "handwrites": [],
             "manual_deformations": [], "manual_beautys": [], "plugin_effects": [],
-            "sound_channel_mappings": audio_mats["sound_channel_mappings"], "green_screens": [], "shapes": [],
+            "sound_channel_mappings": [], "green_screens": [], "shapes": [],
             "material_colors": [], "digital_humans": [], "digital_human_model_dressing": [],
             "smart_crops": [], "ai_translates": [], "audio_track_indexes": [],
-            "loudnesses": [], "vocal_beautifys": [], "vocal_separations": audio_mats["vocal_separations"],
+            "loudnesses": [], "vocal_beautifys": [], "vocal_separations": [],
             "smart_relights": [], "time_marks": [], "multi_language_refs": [],
             "video_shadows": [], "video_strokes": [], "video_radius": []
         },
@@ -4542,7 +4443,6 @@ async def process_video(
     max_sub_chars: int = MAX_SUBTITLE_CHARS,
     sub_y: float | None = None,  # 자막 위치 (draft 값, 예: -0.1941). 없으면 화면 비율 기본값
     gain_db: float = 17.0,       # 소리를 이만큼 키운 뒤 컷편집 (사용자 지정 2026-12: 17dB). 0이면 그대로
-    soft_db: float = 10.0,       # 작은 목소리 살리기: 무음 기준보다 이만큼 더 조용해야 자름 (0 = 끄기)
 ):
     # POST body(JSON)로 대본 + 이어붙일 파일 목록을 받는다:
     #   {"script": "...", "append_files": ["C:/a.mp4", "C:/b.jpg"], "image_dur": 3.0}
@@ -4640,13 +4540,6 @@ async def process_video(
             yield f"data: {json.dumps({'step': 'silence', 'msg': f'무음 구간 감지 중... ({_g}{db_used}dB / {min_silence}s)'})}\n\n"
             silences = detect_silence(level_wav or video, db_used, min_silence,
                                       total_duration=duration, gain_db=gain_db)
-            if soft_db and soft_db > 0 and silences:
-                low = detect_silence(level_wav or video, db_used - soft_db, min(min_silence, 0.1),
-                                     total_duration=duration, gain_db=gain_db)
-                before = sum(x["duration"] for x in silences)
-                silences = soften_silences(silences, low, min_silence)
-                kept = before - sum(x["duration"] for x in silences)
-                yield f"data: {json.dumps({'step': 'silence', 'msg': f'작은 목소리 살리기 ({db_used - soft_db:g}dB까지 말로 봄): {kept:.1f}초 더 남김'})}\n\n"
             if level_wav:
                 try:
                     level_wav.unlink()
