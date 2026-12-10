@@ -2514,7 +2514,7 @@ def _make_text_segment(seg_id: str, text_mat_id: str, start_us: int, end_us: int
             "flip": {"vertical": False, "horizontal": False},
             "alpha": 1.0,
         },
-        "uniform_scale": {"on": True, "value": 1.11},
+        "uniform_scale": {"on": True, "value": 1.0},   # 크기는 clip.scale 에만 (캡컷 방식)
         "extra_material_refs": [],
         "render_index": render_index,
         "keyframe_refs": [],
@@ -3004,14 +3004,16 @@ def _media_segment_dict(seg_id: str, material_id: str, src_start_us: int, dur_us
         "source_timerange": {"start": src_start_us, "duration": dur_us},
         "target_timerange": {"start": tl_start_us, "duration": dur_us},
         "clip": {"alpha": 1.0, "flip": {"horizontal": False, "vertical": False},
-                 "rotation": 0.0, "scale": {"x": sc, "y": sc}, "transform": {"x": px, "y": py}},
+                 "rotation": 0.0, "rotation3d": [], "scale": {"x": sc, "y": sc}, "transform": {"x": px, "y": py}},
         "cartoon": False, "enable_adjust": True, "enable_color_correct_adjust": False,
         "enable_color_curves": True, "enable_lut": True, "enable_smart_color_adjust": False,
         "extra_material_refs": [], "is_placeholder": False, "is_tone_modify": False,
         "last_nonzero_volume": 1.0, "render_index": 0, "reverse": False, "speed": 1.0,
         "template_id": "", "template_scene": "default", "track_attribute": 0, "track_render_index": 0,
         "type": "photo" if is_image else "video",
-        "uniform_scale": {"on": True, "value": sc}, "visible": True,
+        # ★ uniform_scale 은 1.0 고정 — 크기는 clip.scale 에만. (캡컷이 직접 만든 자료는 늘 1.0)
+        #   여기에 크기(0.79 등)를 같이 넣으면 캡컷에서 크기를 고칠 때 X·Y 가 따로 놀아 찌그러졌다 (사용자 보고 2026-12)
+        "uniform_scale": {"on": True, "value": 1.0}, "visible": True,
         "volume": 0.0 if is_image else 1.0, "hdr_settings": None,
         "intensifies_audio": False, "loop": False,
     }

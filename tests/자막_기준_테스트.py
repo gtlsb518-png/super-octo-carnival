@@ -339,6 +339,9 @@ def run_broll():
         # 종류별 기본 자리 (사용자 지정 2026-12): 뉴스 아래 · 차트 가운데 · 영상·이미지 아래
         ([S.choose_broll_slot(k, 4_000_000, ["video_full"]) for k in ("article", "chart", "video", "image")]
          == ["article_bottom", "chart_center", "video_bottom", "image_bottom"], "종류별 기본 자리"),
+        (S._media_segment_dict("a", "b", 0, 1, 0, True, {"scale": 0.79, "x": 0, "y": 0})["uniform_scale"]["value"] == 1.0
+         and S._media_segment_dict("a", "b", 0, 1, 0, True, {"scale": 0.79, "x": 0, "y": 0})["clip"]["scale"] == {"x": 0.79, "y": 0.79},
+         "자료 크기는 clip.scale 에만 (uniform 1.0 — 캡컷에서 고칠 때 찌그러짐 방지)"),
         (S._custom_place({"scale": 0.5, "x_px": -100, "y_px": 300})["x_px"] == -100
          and S._custom_place({"scale": "x"}) is None, "직접 지정 위치 받기"),
         (S.expand_to_clips([(1_200_000, 3_100_000)], [(0, 1, 0, 1_000_000), (1, 2.5, 1_000_000, 2_500_000), (2.5, 4, 2_500_000, 4_000_000), (4, 6, 4_000_000, 6_000_000)]) == [(1_000_000, 4_000_000)],
