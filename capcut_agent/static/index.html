@@ -1264,11 +1264,13 @@
         </div>`;
       }).join('');
       const nCustom = b.items.reduce((n, it) => n + (it.obj.custom ? 1 : 0) + (it.obj.extras || []).filter(e => e.custom).length, 0);
+      const nClip = b.items.reduce((n, it) => n + (it.obj.clip ? 1 : 0) + (it.obj.extras || []).filter(e => e.clip).length, 0);
+      const hasVid = b.items.some(it => [it.obj, ...(it.obj.extras || [])].some(x => x.files[0] && kindOf(x.files[0]) === 'video'));
       const pv = previewLayers(b).length ? `<div onmouseenter="showSlotPop(event, ${bi})" onmouseleave="hideSlotPop()"
              onclick="hideSlotPop(); openPosEditor(${bi})"
              style="cursor:pointer;" title="마우스를 올리면 크게 · 클릭하면 위치·크기 바꾸기">${previewHtml(b, 96)}
              <div style="font-size:10px; text-align:center; color:${nCustom ? 'var(--accent)' : 'var(--muted)'}; margin-top:3px;">
-               ${nCustom ? '📍 직접 위치 ' + nCustom : '✎ 클릭해서 옮기기'}</div></div>` : '';
+               ${nCustom ? '📍 직접 위치 ' + nCustom : '✎ 클릭해서 옮기기'}${nClip ? '<br>🎬 구간 ' + nClip : (hasVid ? '<br>🎬 구간 고르기' : '')}</div></div>` : '';
       return `<div class="broll-sec" style="margin-top:10px; border:1px solid ${missing ? '#5a4410' : 'var(--border)'};
                   border-radius:var(--radius); padding:10px 12px; display:flex; gap:12px;">
         <div style="flex:1; min-width:0;">
@@ -1480,7 +1482,7 @@
       return `<div ${ev} style="position:absolute; left:${(cx - bw / 2) * f}px; top:${(cy - bh / 2) * f}px;
                  width:${bw * f}px; height:${bh * f}px; z-index:${sel ? 98 : L.lane + 1};
                  ${edit ? (L.obj ? 'cursor:move; touch-action:none;' : 'opacity:.55;') : ''}
-                 background:url('/api/thumb?path=${encodeURIComponent(L.p)}') center/100% 100% no-repeat;
+                 background:url('/api/thumb?path=${encodeURIComponent(L.p)}${L.obj && L.obj.clip && L.obj.clip.start ? '&t=' + L.obj.clip.start : ''}') center/100% 100% no-repeat;
                  outline:${sel ? 3 : (W > 150 ? 2 : 1)}px ${L.auto ? 'dashed' : 'solid'} ${sel ? '#fff' : col};">
                  ${sel ? ['0,0', '1,0', '0,1', '1,1'].map(q => { const [hx, hy] = q.split(',');
                      return `<i onpointerdown="posResize(event, ${li})" style="position:absolute; width:12px; height:12px;
@@ -1563,10 +1565,20 @@
     const num = (k, val, step) => `<input type="number" step="${step}" value="${val}" onchange="posNum('${k}', this.value)"
         style="width:74px; background:#000; border:1px solid var(--border); border-radius:var(--radius); color:var(--text);
                font-family:var(--mono); font-size:12px; padding:4px 6px;" />`;
-    m.innerHTML = `<div style="background:var(--surface); border:1px solid var(--accent); border-radius:8px; padding:14px;
-                     display:flex; gap:16px; max-height:100%; overflow:auto; flex-wrap:wrap;">
-        <div id="pos-canvas">${previewHtml(b, POS_W, true)}</div>
-        <div style="width:250px; display:flex; flex-direction:column; gap:10px; font-size:12px;">
+    // 영상 플레이어는 끌 때마다 다시 그리면 재생 위치가 날아가서, 고른 자료가 바뀔 때만 새로 만든다
+    if (!m.querySelector('#pos-canvas') || posEd.builtFor !== posEd.obj) {
+      posEd.builtFor = posEd.obj;
+      m.innerHTML = `<div style="background:var(--surface); border:1px solid var(--accent); border-radius:8px; padding:14px;
+                       display:flex; gap:16px; max-height:100%; overflow:auto; flex-wrap:wrap;">
+          <div id="pos-canvas"></div>
+          <div style="width:270px; display:flex; flex-direction:column; gap:10px;">
+            <div id="pos-side" style="display:flex; flex-direction:column; gap:10px; font-size:12px; flex:1;"></div>
+            <div id="pos-vid">${posVideoHtml(posEd.obj)}</div>
+          </div></div>`;
+    }
+    m.querySelector('#pos-canvas').innerHTML = previewHtml(b, POS_W, true);
+    m.querySelector('#pos-side').innerHTML = `
+        <div style="display:contents;">
           <div style="font-weight:600;">위치 · 크기 바꾸기 <span style="color:var(--muted); font-weight:400;">(이 문장에만 적용)</span></div>
           <div style="color:var(--muted); line-height:1.6;">
             자료를 <b>끌어서 옮기고</b>, <b>네 모서리 흰 점</b>을 끌거나 자료 위에서 <b>마우스 휠</b>로 크기를 바꿔요.<br>
@@ -1584,8 +1596,60 @@
             <button class="btn btn-ghost" style="padding:5px 10px; font-size:12px;" onclick="posReset()">↺ 원래 자리로</button>
             <button class="btn btn-primary" style="padding:5px 14px; font-size:12px;" onclick="closePosEditor()">완료</button>
           </div>
-        </div></div>`;
+        </div>`;
   }
+
+  // ── 영상 자료: 쓸 구간 고르기 (o.clip = {start, end} 초) ──
+  const fmtT = t => `${Math.floor(t / 60)}:${(t % 60).toFixed(1).padStart(4, '0')}`;
+  function posVideoHtml(o) {
+    const f = o && o.files && o.files[0];
+    if (!f || kindOf(f) !== 'video') return '';
+    const c = o.clip || {};
+    const txt = (c.start || c.end) ? `${fmtT(c.start || 0)} ~ ${c.end ? fmtT(c.end) : '끝'}${c.end ? ` (${(c.end - (c.start || 0)).toFixed(1)}초)` : ''}`
+                                   : '처음부터 (구간 안 고름)';
+    const inp = (k, v) => `<input type="number" step="0.1" min="0" value="${v ?? ''}" placeholder="${k === 'end' ? '끝' : '0'}"
+        onchange="posClipNum('${k}', this.value)" style="width:64px; background:#000; border:1px solid var(--border);
+        border-radius:var(--radius); color:var(--text); font-family:var(--mono); font-size:12px; padding:3px 5px;" />`;
+    const btn = (t, fn, primary) => `<button class="btn ${primary ? 'btn-primary' : 'btn-ghost'}" style="padding:4px 8px; font-size:11px;" onclick="${fn}">${t}</button>`;
+    return `<div style="border-top:1px solid var(--border); padding-top:10px; font-size:12px; display:flex; flex-direction:column; gap:6px;">
+        <div style="font-weight:600;">🎬 영상 구간 고르기</div>
+        <video id="pos-video" src="/api/media?path=${encodeURIComponent(f)}" controls muted preload="metadata"
+          style="width:100%; max-height:190px; background:#000; border-radius:4px;"
+          ontimeupdate="posClipWatch(this)"
+          onerror="this.outerHTML='<div style=&quot;color:var(--warn); font-size:11px;&quot;>이 영상은 브라우저에서 재생이 안 돼요 — 아래 숫자(초)로 넣어주세요</div>'"></video>
+        <div style="display:flex; gap:4px; flex-wrap:wrap;">
+          ${btn('⏵ 여기부터 시작', 'posClipMark(\'start\')', true)}${btn('⏹ 여기까지', 'posClipMark(\'end\')', true)}
+          ${btn('▶ 구간 재생', 'posClipPlay()')}${btn('지우기', 'posClipClear()')}
+        </div>
+        <div style="display:flex; gap:6px; align-items:center;">시작 ${inp('start', c.start)} 끝 ${inp('end', c.end)} 초</div>
+        <div id="pos-clip-txt" style="color:${o.clip ? 'var(--accent)' : 'var(--muted)'};">쓰는 구간: ${txt}</div>
+        <div style="color:var(--muted); font-size:11px; line-height:1.5;">영상은 그 문장이 나오는 동안만 나와요.
+          구간이 문장보다 길면 문장 끝에서 잘리고, 짧으면 구간 끝에서 끝나요.</div>
+      </div>`;
+  }
+  function posClipRedraw() { const box = document.getElementById('pos-vid'); const v = document.getElementById('pos-video');
+    const t = v ? v.currentTime : 0;
+    if (box) { box.innerHTML = posVideoHtml(posEd.obj); const nv = document.getElementById('pos-video'); if (nv) nv.addEventListener('loadedmetadata', () => { nv.currentTime = t; }, {once: true}); }
+    const pv = document.getElementById('pos-canvas'); if (pv) pv.innerHTML = previewHtml(brollModel[posEd.bi], POS_W, true); }
+  function posClipSet(start, end) {
+    const o = posEd && posEd.obj; if (!o) return;
+    start = Math.max(0, +start || 0); end = end == null || end === '' ? null : Math.max(0, +end);
+    if (end != null && end <= start + 0.05) { log('끝이 시작보다 뒤여야 해요', 'warn'); end = null; }
+    o.clip = (start > 0 || end != null) ? {start: Math.round(start * 10) / 10, end: end == null ? null : Math.round(end * 10) / 10} : undefined;
+    if (!o.clip) delete o.clip;
+    posClipRedraw();
+  }
+  function posClipMark(k) {
+    const v = document.getElementById('pos-video'); if (!v) return;
+    const c = (posEd.obj.clip) || {start: 0, end: null};
+    if (k === 'start') posClipSet(v.currentTime, c.end != null && c.end > v.currentTime ? c.end : null);
+    else posClipSet(c.start || 0, v.currentTime);
+  }
+  function posClipNum(k, val) { const c = posEd.obj.clip || {start: 0, end: null}; k === 'start' ? posClipSet(val, c.end) : posClipSet(c.start, val); }
+  function posClipClear() { if (posEd && posEd.obj) { delete posEd.obj.clip; posClipRedraw(); } }
+  function posClipPlay() { const v = document.getElementById('pos-video'); if (!v) return; const c = posEd.obj.clip || {};
+    v.currentTime = c.start || 0; v._stopAt = c.end || null; v.play(); }
+  function posClipWatch(v) { if (v._stopAt && v.currentTime >= v._stopAt) { v.pause(); v._stopAt = null; } }
   function posSelect(li) { const L = posLayers()[li]; if (L && L.obj) { posEd.obj = L.obj; drawPosEditor(); } }
   function posEnsure(L) { if (!L.obj.custom) L.obj.custom = posSlotNow(L); return L.obj.custom; }
   function posDown(ev, li) {
@@ -1927,7 +1991,7 @@
   let saveTimer = null, restoring = false;
   function packObj(o) {
     return {no: o.no ?? null, key: o.key ?? null, place: o.place, bg: o.bg, files: o.files, showAll: !!o.showAll,
-            blurOn: !!o.blur, custom: o.custom || null,
+            blurOn: !!o.blur, custom: o.custom || null, clip: o.clip || null,
             cut: o.cut || {}, extras: (o.extras || []).map(packObj)};
   }
   function saveWorkSoon() {
@@ -1939,7 +2003,7 @@
           at: Date.now(),
           script: document.getElementById('script-text').value,
           video: document.getElementById('video-path')?.value || '',
-          nums: [...numState.values()].filter(o => o.files.length || (o.extras || []).length || o.place !== 'auto' || o.bg !== 'none' || o.custom || o.blur).map(packObj),
+          nums: [...numState.values()].filter(o => o.files.length || (o.extras || []).length || o.place !== 'auto' || o.bg !== 'none' || o.custom || o.blur || o.clip).map(packObj),
           plain: plainSecs.map(packObj),
           unmatched,
         }));
@@ -1951,6 +2015,7 @@
                    files: d.files || [], busy: 0, cut: d.cut || {}, showAll: !!d.showAll, blur: !!d.blurOn});   // 흐리게는 눌렀을 때만 (예전 저장분의 자동 켬은 무시)
     if (o.key === undefined) delete o.key;
     if (d.custom && isFinite(d.custom.scale)) o.custom = d.custom;
+    if (d.clip && isFinite(d.clip.start)) o.clip = d.clip;
     o.extras = (d.extras || []).map(unpackObj);
     return o;
   }
@@ -2033,8 +2098,8 @@
 
   function brollPayload() {
     return brollModel.map(b => ({items: b.items.map(i => ({
-      place: i.obj.place, bg: i.obj.bg, files: i.obj.files, blur: !!i.obj.blur, custom: i.obj.custom || null,
-      extras: (i.obj.extras || []).map(e => ({place: e.place, bg: e.bg, files: e.files, custom: e.custom || null})),
+      place: i.obj.place, bg: i.obj.bg, files: i.obj.files, blur: !!i.obj.blur, custom: i.obj.custom || null, clip: i.obj.clip || null,
+      extras: (i.obj.extras || []).map(e => ({place: e.place, bg: e.bg, files: e.files, custom: e.custom || null, clip: e.clip || null})),
     }))}));
   }
 

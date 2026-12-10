@@ -21,7 +21,7 @@ from typing import AsyncGenerator
 
 import uvicorn
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
 app = FastAPI(title="CapCut Agent")
@@ -3392,6 +3392,21 @@ def choose_broll_slot(kind: str, dur_us: int, history: list[str]) -> str:
     return BROLL_KIND_DEFAULT.get(kind, BROLL_KIND_DEFAULT["image"])
 
 
+def _clip_range(c) -> dict | None:
+    """영상 자료에서 쓸 구간 (초). {"start": 3.2, "end": 8.0 | None}. 이상하면 None."""
+    if not isinstance(c, dict):
+        return None
+    try:
+        st = max(0.0, float(c.get("start") or 0.0))
+        en = c.get("end")
+        en = float(en) if en not in (None, "") else None
+    except (TypeError, ValueError):
+        return None
+    if en is not None and en <= st + 0.05:
+        en = None
+    return {"start": st, "end": en} if (st > 0 or en) else None
+
+
 def _custom_place(c) -> dict | None:
     """미리보기에서 사용자가 직접 옮긴 위치·크기 (캡컷 숫자: scale, x_px, y_px). 이상하면 None."""
     if not isinstance(c, dict):
@@ -3491,7 +3506,7 @@ def build_broll_overlays(sections: list[dict], times: list[tuple[int, int] | Non
         materials.append(make_blur_effect(eff_id))
         seg.setdefault("extra_material_refs", []).append(eff_id)
 
-    def make_seg(f: Path, a: int, b: int, slot: dict, si) -> dict | None:
+    def make_seg(f: Path, a: int, b: int, slot: dict, si, clip: dict | None = None) -> dict | None:
         src_file = Path(cutouts[str(f)]) if str(f) in cutouts else f
         src_file = prepare_image_for_capcut(src_file)   # 찌그러짐 방지 (회전·형식 정리)
         if not _readable_media(src_file):
@@ -3503,14 +3518,21 @@ def build_broll_overlays(sections: list[dict], times: list[tuple[int, int] | Non
             if not dsec:
                 logs.append(f"⚠ {si}: 영상 길이를 읽지 못해 뺐습니다 — {f.name}")
                 return None
-            dur = min(dur, sec_to_us(dsec))            # 영상이 구간보다 짧으면 영상 길이까지만
+            # 영상 구간 (미리보기에서 고른 시작~끝). 없으면 처음부터
+            c0 = min(max(float((clip or {}).get("start") or 0.0), 0.0), max(dsec - 0.1, 0.0))
+            c1 = (clip or {}).get("end")
+            c1 = min(float(c1), dsec) if c1 and float(c1) > c0 + 0.05 else dsec
+            src0 = sec_to_us(snap_to_frame(c0))
+            dur = min(dur, sec_to_us(c1) - src0)        # 고른 구간이 문장보다 짧으면 구간 길이까지만
+        else:
+            src0 = 0
         if dur < 100_000:
             logs.append(f"⚠ {si}: 나오는 시간이 너무 짧아 뺐습니다 — {f.name}")
             return None
         mat_id = str(uuid.uuid4()).upper()
         src_dur_us = IMAGE_SOURCE_DUR_US if is_img else sec_to_us(dsec)
         materials.append(_media_material_dict(mat_id, src_file, w, h, src_dur_us, is_img))
-        seg = _media_segment_dict(str(uuid.uuid4()).upper(), mat_id, 0, dur, a, is_img,
+        seg = _media_segment_dict(str(uuid.uuid4()).upper(), mat_id, src0, dur, a, is_img,
                                   place=_slot_place(slot, w, h, canvas))
         seg["volume"] = 0.0        # 말소리 위에 겹치는 자료라 자료 영상 소리는 끈다
         return seg
@@ -3556,7 +3578,7 @@ def build_broll_overlays(sections: list[dict], times: list[tuple[int, int] | Non
                 else:
                     slot_name = pick_slot(ex.get("place") or "auto", f, t1 - a)
                     slot = BROLL_SLOTS[slot_name]
-                seg = make_seg(f, a, t1, slot, si)
+                seg = make_seg(f, a, t1, slot, si, ex.get("clip"))
                 if seg:
                     put(base_lane + j, seg)
                     history.append(slot_name)
@@ -3593,7 +3615,7 @@ def build_broll_overlays(sections: list[dict], times: list[tuple[int, int] | Non
                     else:
                         slot_name = pick_slot(place, f, b - a, it.get("sym", ""))
                         slot = BROLL_SLOTS[slot_name]
-                seg = make_seg(f, a, b, slot, si)
+                seg = make_seg(f, a, b, slot, si, None if multi else it.get("clip"))
                 if seg and it.get("blur") and (slot_name.startswith("chart") or slot_name == "custom"):
                     add_blur(seg)
                 if seg:
@@ -3639,7 +3661,7 @@ def build_broll_overlays(sections: list[dict], times: list[tuple[int, int] | Non
             else:
                 slot_name = pick_slot(place, f, t1 - a, it.get("sym", ""))
                 slot = BROLL_SLOTS[slot_name]
-            seg = make_seg(f, a, t1, slot, si)
+            seg = make_seg(f, a, t1, slot, si, it.get("clip"))
             if seg and it.get("blur") and (slot_name.startswith("chart") or slot_name == "custom"):
                 add_blur(seg)
             if seg:
@@ -4435,11 +4457,11 @@ async def process_video(
             extras = []
             for e in (g.get("extras") or []):
                 if isinstance(e, dict) and e.get("files"):
-                    extras.append({"place": e.get("place", "auto"), "custom": _custom_place(e.get("custom")),
+                    extras.append({"place": e.get("place", "auto"), "custom": _custom_place(e.get("custom")), "clip": _clip_range(e.get("clip")),
                                    "bg": e.get("bg") if e.get("bg") in ("cut", "cut_stroke") else "none",
                                    "files": [f for f in e["files"] if f][:1]})
             items.append({**it, "place": g.get("place", "auto"), "bg": bg, "blur": bool(g.get("blur")),
-                          "custom": _custom_place(g.get("custom")),
+                          "custom": _custom_place(g.get("custom")), "clip": _clip_range(g.get("clip")),
                           "files": [f for f in (g.get("files") or []) if f], "extras": extras})
         if any(it["files"] or it["extras"] for it in items):
             broll_sections.append({"span": br["span"], "no": i + 1, "items": items})
@@ -4820,8 +4842,48 @@ async def browse_file():
         return JSONResponse({"path": "", "error": str(e)})
 
 
+@app.get("/api/media")
+async def get_media(path: str, request: Request):
+    """
+    영상 자료를 브라우저에서 재생 (미리보기에서 쓸 구간 고르기용).
+    앞뒤로 건너뛰며 볼 수 있게 Range 요청을 직접 처리한다 (starlette 버전과 상관없이).
+    """
+    p = Path(path)
+    if not p.exists() or not p.is_file() or p.suffix.lower() not in VIDEO_EXTS_PLAY:
+        raise HTTPException(404, "영상을 찾을 수 없습니다.")
+    size = p.stat().st_size
+    ctype = {".mp4": "video/mp4", ".m4v": "video/mp4", ".mov": "video/quicktime",
+             ".webm": "video/webm", ".mkv": "video/x-matroska", ".avi": "video/x-msvideo"}.get(p.suffix.lower(), "video/mp4")
+    rng = request.headers.get("range", "")
+    m = re.match(r"bytes=(\d*)-(\d*)", rng)
+    if not m:
+        return FileResponse(p, media_type=ctype, headers={"Accept-Ranges": "bytes"})
+    start = int(m.group(1)) if m.group(1) else max(0, size - int(m.group(2) or 0))
+    end = int(m.group(2)) if m.group(1) and m.group(2) else size - 1
+    end = min(end, size - 1, start + 4 * 1024 * 1024 - 1)       # 한 번에 4MB씩
+    if start >= size:
+        return Response(status_code=416, headers={"Content-Range": f"bytes */{size}"})
+
+    def chunks():
+        with open(p, "rb") as fh:
+            fh.seek(start)
+            left = end - start + 1
+            while left > 0:
+                buf = fh.read(min(256 * 1024, left))
+                if not buf:
+                    break
+                left -= len(buf)
+                yield buf
+    return StreamingResponse(chunks(), status_code=206, media_type=ctype,
+                             headers={"Content-Range": f"bytes {start}-{end}/{size}", "Accept-Ranges": "bytes",
+                                      "Content-Length": str(end - start + 1)})
+
+
+VIDEO_EXTS_PLAY = {".mp4", ".m4v", ".mov", ".webm", ".mkv", ".avi"}
+
+
 @app.get("/api/thumb")
-async def get_thumb(path: str, w: int = 320):
+async def get_thumb(path: str, w: int = 320, t: float = 0.5):
     """
     선택한 파일의 미리보기 이미지 (목록에서 마우스 올렸을 때 사용).
     이미지는 원본을 그대로, 영상은 첫 프레임을 ffmpeg으로 뽑아 반환한다.
@@ -4838,10 +4900,11 @@ async def get_thumb(path: str, w: int = 320):
 
     import tempfile
     w = max(160, min(int(w), 1280))           # 마우스 올렸을 때 크게 보려고 크기를 받는다
-    out = Path(tempfile.gettempdir()) / f"_capcut_thumb_{abs(hash(str(p)))}_{w}.jpg"
+    t = max(0.0, min(float(t), 36000.0))     # 영상 구간을 고르면 그 시작 장면을 보여준다
+    out = Path(tempfile.gettempdir()) / f"_capcut_thumb_{abs(hash(str(p)))}_{w}_{t:.1f}.jpg"
     if not out.exists():
         subprocess.run(
-            ["ffmpeg", "-y", "-v", "error", "-ss", "0.5", "-i", str(p),
+            ["ffmpeg", "-y", "-v", "error", "-ss", f"{t:.2f}", "-i", str(p),
              "-frames:v", "1", "-vf", f"scale={w}:-1", str(out)],
             capture_output=True)
     if not out.exists():
@@ -5079,12 +5142,12 @@ def _broll_sections_from(broll_in: list, brackets: list[dict]) -> list[dict]:
         for k, it in enumerate(br["items"]):
             g = got_items[k] if k < len(got_items) and isinstance(got_items[k], dict) else {}
             bg = g.get("bg") if g.get("bg") in ("cut", "cut_stroke") else "none"
-            extras = [{"place": e.get("place", "auto"), "custom": _custom_place(e.get("custom")),
+            extras = [{"place": e.get("place", "auto"), "custom": _custom_place(e.get("custom")), "clip": _clip_range(e.get("clip")),
                        "bg": e.get("bg") if e.get("bg") in ("cut", "cut_stroke") else "none",
                        "files": [f for f in e["files"] if f][:1]}
                       for e in (g.get("extras") or []) if isinstance(e, dict) and e.get("files")]
             items.append({**it, "place": g.get("place", "auto"), "bg": bg, "blur": bool(g.get("blur")),
-                          "custom": _custom_place(g.get("custom")),
+                          "custom": _custom_place(g.get("custom")), "clip": _clip_range(g.get("clip")),
                           "files": [f for f in (g.get("files") or []) if f], "extras": extras})
         if any(it["files"] or it["extras"] for it in items):
             out.append({"span": br["span"], "no": i + 1, "items": items})
