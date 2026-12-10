@@ -1537,6 +1537,7 @@
     const L = previewLayers(brollModel[bi]).filter(x => x.obj);
     if (!L.length) { log('옮길 수 있는 자료가 없어요 (차트 여러 개를 한 칸에 넣은 건 자동 배치만 돼요)', 'warn'); return; }
     posEd = {bi, obj: L[L.length - 1].obj, drag: null};
+    try { document.activeElement && document.activeElement.blur(); } catch (e) {}   // 방향키가 대본 칸으로 가지 않게
     POS_W = Math.max(300, Math.min(540, Math.floor((window.innerHeight - 80) * 9 / 16)));   // 창 높이에 맞춰 크게
     let m = document.getElementById('pos-modal');
     if (!m) {
@@ -1615,12 +1616,14 @@
         <div style="font-weight:600;">🎬 영상 구간 고르기</div>
         <video id="pos-video" src="/api/media?path=${encodeURIComponent(f)}" controls muted preload="metadata"
           style="width:100%; max-height:190px; background:#000; border-radius:4px;"
-          ontimeupdate="posClipWatch(this)"
+          ontimeupdate="posClipWatch(this)" onwheel="posVidWheel(event)"
           onerror="this.outerHTML='<div style=&quot;color:var(--warn); font-size:11px;&quot;>이 영상은 브라우저에서 재생이 안 돼요 — 아래 숫자(초)로 넣어주세요</div>'"></video>
         <div style="display:flex; gap:4px; flex-wrap:wrap;">
           ${btn('⏵ 여기부터 시작', 'posClipMark(\'start\')', true)}${btn('⏹ 여기까지', 'posClipMark(\'end\')', true)}
           ${btn('▶ 구간 재생', 'posClipPlay()')}${btn('지우기', 'posClipClear()')}
         </div>
+        <div style="color:var(--muted); font-size:11px; line-height:1.5;">영상 위 휠: 1초씩 (Shift = 1프레임) ·
+          ← → 키: 5초 (Ctrl = 1초, Shift = 1프레임)</div>
         <div style="display:flex; gap:6px; align-items:center;">시작 ${inp('start', c.start)} 끝 ${inp('end', c.end)} 초</div>
         <div id="pos-clip-txt" style="color:${o.clip ? 'var(--accent)' : 'var(--muted)'};">쓰는 구간: ${txt}</div>
         <div style="color:var(--muted); font-size:11px; line-height:1.5;">영상은 그 문장이 나오는 동안만 나와요.
@@ -1649,6 +1652,28 @@
   function posClipClear() { if (posEd && posEd.obj) { delete posEd.obj.clip; posClipRedraw(); } }
   function posClipPlay() { const v = document.getElementById('pos-video'); if (!v) return; const c = posEd.obj.clip || {};
     v.currentTime = c.start || 0; v._stopAt = c.end || null; v.play(); }
+  // 장면 옮기기: 휠(영상 위) · 방향키 (사용자 요청 2026-12)
+  const VID_FRAME = 1 / 30;
+  function posVidSeek(d) {
+    const v = document.getElementById('pos-video'); if (!v || !isFinite(v.duration)) return;
+    v.pause();
+    v.currentTime = Math.max(0, Math.min(v.duration, v.currentTime + d));
+  }
+  function posVidWheel(ev) {
+    ev.preventDefault();
+    const dir = ev.deltaY > 0 || ev.deltaX > 0 ? 1 : -1;          // 아래로 굴리면 앞으로
+    posVidSeek(dir * (ev.shiftKey ? VID_FRAME : 1));
+  }
+  document.addEventListener('keydown', ev => {
+    if (!posEd || (ev.key !== 'ArrowLeft' && ev.key !== 'ArrowRight')) return;
+    if (!document.getElementById('pos-video')) return;
+    const tag = (ev.target.tagName || '').toLowerCase();
+    // 편집 창 안 숫자 칸에서는 원래대로 (창 밖에 남아 있던 대본 칸 포커스는 무시)
+    if ((tag === 'input' || tag === 'textarea' || tag === 'select') && ev.target.closest('#pos-modal')) return;
+    ev.preventDefault(); ev.stopPropagation();
+    const step = ev.shiftKey ? VID_FRAME : (ev.ctrlKey || ev.metaKey) ? 1 : 5;
+    posVidSeek((ev.key === 'ArrowRight' ? 1 : -1) * step);
+  }, true);
   function posClipWatch(v) { if (v._stopAt && v.currentTime >= v._stopAt) { v.pause(); v._stopAt = null; } }
   function posSelect(li) { const L = posLayers()[li]; if (L && L.obj) { posEd.obj = L.obj; drawPosEditor(); } }
   function posEnsure(L) { if (!L.obj.custom) L.obj.custom = posSlotNow(L); return L.obj.custom; }
