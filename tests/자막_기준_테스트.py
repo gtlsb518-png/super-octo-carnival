@@ -344,6 +344,15 @@ def run_broll():
             [{"start": 0, "end": 1, "text": "걳는 걸 도와주", "words": [{"word": "걳는"}, {"word": "걸"}, {"word": "도와주"}]},
              {"start": 1, "end": 2, "text": "로봇 로뻇 눈을", "words": [{"word": "로봇"}, {"word": "로뻇"}, {"word": "눈을"}]}])
          == ["걸 도와주", "로봇 눈을"], "이상한 글자 받아쓰기 지우기"),
+        # 작은 목소리 살리기: -30 무음 [0.8,2.0] 안에서 -40 무음은 [1.2,2.0] → 0.8~1.2 말끝은 살림 (최대 0.5초)
+        ([(x["start"], x["end"]) for x in S.soften_silences([{"start": 0.8, "end": 2.0, "duration": 1.2}],
+                                                             [{"start": 1.2, "end": 2.0, "duration": 0.8}], 0.2)]
+         == [(1.2, 2.0)]
+         and [(x["start"], x["end"]) for x in S.soften_silences([{"start": 0.8, "end": 3.0, "duration": 2.2}],
+                                                                [{"start": 2.0, "end": 2.2, "duration": 0.2}], 0.2)]
+         == [(1.3, 2.5)]
+         and S.soften_silences([{"start": 0, "end": 1, "duration": 1}], [], 0.2) == [{"start": 0, "end": 1, "duration": 1}],
+         "작은 목소리 살리기"),
         (S._media_segment_dict("a", "b", 0, 1, 0, True, {"scale": 0.79, "x": 0, "y": 0})["uniform_scale"]["value"] == 1.0
          and S._media_segment_dict("a", "b", 0, 1, 0, True, {"scale": 0.79, "x": 0, "y": 0})["clip"]["scale"] == {"x": 0.79, "y": 0.79},
          "자료 크기는 clip.scale 에만 (uniform 1.0 — 캡컷에서 고칠 때 찌그러짐 방지)"),

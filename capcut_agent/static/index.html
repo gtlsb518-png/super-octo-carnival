@@ -330,6 +330,18 @@
       </div>
       <div class="setting-item">
         <label>
+          작은 목소리 살리기
+          <span><input type="number" id="soft-db" value="10" min="0" max="20" step="1"
+            onchange="try{localStorage.setItem('soft-db', this.value)}catch(e){}"
+            style="width:52px; background:#000; border:1px solid var(--border); border-radius:var(--radius);
+                   color:var(--text); font-family:var(--mono); font-size:12px; padding:2px 4px;" /> dB</span>
+        </label>
+        <span style="font-size:11px; color:var(--muted); display:block;">
+          말끝이 작아지거나 작게 시작하는 부분을 안 자르게, 무음 기준보다 이만큼 더 조용한 곳만 잘라요
+          (앞뒤 최대 0.5초까지 살림 · 0 = 끄기)</span>
+      </div>
+      <div class="setting-item">
+        <label>
           최소 무음 길이
           <span id="sec-val">0.20 s</span>
         </label>
@@ -882,7 +894,7 @@
     const ngShort = chk('ng-on') ? num('ng-short', 1.5) : 0;
 
     const xhr = new XMLHttpRequest();
-    xhr.open('POST', `/api/process?video_path=${encoded}&noise_db=${noiseDb}&min_silence=${minSil}&use_subtitle=${useSub}&ratio=${encodeURIComponent(ratio)}&max_sub_chars=${maxChars}${ratio === '9:16' ? '&sub_y=' + subYNorm() : ''}&head_trim=${headTrim}&tail_trim=${tailTrim}&min_clip=${minClip}&ng_short=${ngShort}&auto_noise=${autoNoise}&gain_db=${Math.max(0, Math.min(20, val('gain-db', 17)))}`);
+    xhr.open('POST', `/api/process?video_path=${encoded}&noise_db=${noiseDb}&min_silence=${minSil}&use_subtitle=${useSub}&ratio=${encodeURIComponent(ratio)}&max_sub_chars=${maxChars}${ratio === '9:16' ? '&sub_y=' + subYNorm() : ''}&head_trim=${headTrim}&tail_trim=${tailTrim}&min_clip=${minClip}&ng_short=${ngShort}&auto_noise=${autoNoise}&gain_db=${Math.max(0, Math.min(20, val('gain-db', 17)))}&soft_db=${Math.max(0, Math.min(20, val('soft-db', 10)))}`);
 
     xhr.setRequestHeader('Content-Type', 'application/json');
 
@@ -1375,6 +1387,7 @@
   (function initSubY() {
     try { const v = localStorage.getItem('sub-y'); if (v !== null) document.getElementById('sub-y').value = v; } catch (e) {}
     try { const v = localStorage.getItem('gain-db'); if (v !== null) document.getElementById('gain-db').value = v; } catch (e) {}
+    try { const v = localStorage.getItem('soft-db'); if (v !== null) document.getElementById('soft-db').value = v; } catch (e) {}
     try { document.getElementById('broll-in-cut').checked = localStorage.getItem('broll-in-cut') === '1'; } catch (e) {}
   })();
 
