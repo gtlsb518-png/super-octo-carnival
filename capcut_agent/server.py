@@ -3289,6 +3289,9 @@ def _norm_chars(s: str) -> str:
     return re.sub(r"[^0-9A-Za-z가-힣]", "", s).lower()
 
 
+SPAN_MIN_MATCH = 0.5      # 괄호 글자 중 이만큼은 자막과 맞아야 그 자리로 본다 (오류 점검 2026-12)
+
+
 def locate_script_spans(clean_script: str, spans: list[tuple[int, int]],
                         chunks: list[dict], precise_start: bool = False
                         ) -> list[tuple[int, int] | None]:
@@ -3322,7 +3325,9 @@ def locate_script_spans(clean_script: str, spans: list[tuple[int, int]],
     out: list[tuple[int, int] | None] = []
     for sa, sb in spans:
         hits = [c_of[match[j]] for j, p in enumerate(s_pos) if sa <= p < sb and match[j] >= 0]
-        if not hits:
+        n_span = sum(1 for p in s_pos if sa <= p < sb)
+        # 글자 몇 개만 우연히 맞은 건 못 찾은 것으로 (다른 영상 대본·다른 프로젝트를 골랐을 때 엉뚱한 자리에 넣지 않게)
+        if not hits or len(hits) < max(1, SPAN_MIN_MATCH * n_span):
             out.append(None)
             continue
         hits.sort()
@@ -3965,6 +3970,9 @@ def build_draft(
         else:
             times = locate_script_spans(script_text, [tuple(s["span"]) for s in broll_sections],
                                         sub_chunks)
+            _nf = sum(1 for t in times if t)
+            if broll_log is not None and len(broll_sections) >= 3 and _nf * 2 < len(broll_sections):
+                broll_log.append(f"⚠ 대본과 자막이 많이 달라요 — 자료 넣을 문장 {len(broll_sections)}개 중 {_nf}개만 찾음 (대본이 이 영상 것인지 확인)")
             times = expand_to_clips(times, keep_ranges)
             # 괄호 안 두 번째 번호부터: 그 번호가 나오는 자막 시각
             item_starts: list[list[int | None]] = []
@@ -4485,6 +4493,10 @@ async def process_video(
 
             keep_ranges = compute_keep_ranges(silences, duration,
                                               head_trim / 1000.0, tail_trim / 1000.0, min_clip)
+            if not keep_ranges:
+                # 전부 무음으로 잡히면 빈 draft 가 만들어졌다 (오류 점검 2026-12) → 이유를 알려주고 멈춘다
+                yield f"data: {json.dumps({'step': 'error', 'msg': '말소리를 하나도 못 찾았어요 (영상 전체가 무음으로 잡힘). 노이즈 임계값을 -40쪽으로 내리거나 소리 키우기 값을 올려서 다시 해주세요.'})}\n\n"
+                return
             tight = []
             if head_trim or tail_trim:
                 tight.append(f"앞 여유 {-head_trim:+.0f}ms / 뒤 여유 {-tail_trim:+.0f}ms")
@@ -5140,6 +5152,12 @@ async def apply_broll(request: Request):
     canvas = {"width": cc.get("width", 1080), "height": cc.get("height", 1920),
               "subtitle_y": sub_y if sub_y is not None else -0.1941}
     times = locate_script_spans(script_text, [tuple(s["span"]) for s in sections], chunks)
+    n_found = sum(1 for t in times if t)
+    if len(sections) >= 3 and n_found * 2 < len(sections):
+        # 다른 영상의 대본이거나 다른 프로젝트를 고른 것 → 프로젝트를 건드리지 않는다 (오류 점검 2026-12)
+        return JSONResponse({"success": False, "msg":
+            f"대본과 '{proj.name}' 프로젝트 자막이 많이 달라요 (자료 넣을 문장 {len(sections)}개 중 {n_found}개만 찾음). "
+            "프로젝트를 맞게 골랐는지, 대본이 이 영상 것이 맞는지 확인해주세요. 프로젝트는 그대로 두었어요."})
     times = expand_to_clips(times, _draft_main_ranges(dc))
     item_starts = []
     for sec, tm in zip(sections, times):
