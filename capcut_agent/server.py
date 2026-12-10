@@ -971,25 +971,6 @@ def drop_odd_syllable_words(segments: list[dict], script_text: str = "") -> int:
     return n
 
 
-def drop_tiny_repeat_hallucination(segments: list[dict], max_sec: float = 0.6, min_count: int = 3) -> int:
-    """
-    아주 짧은 클립(숨소리·잡음)에서 똑같은 말이 여러 번 나오면 환각으로 보고 지운다.
-    사용자 보고 2026-12: 0.3~0.5초 클립마다 '에스피지,' (대본에 있는 말을 지어냄).
-    반환: 비운 클립 수
-    """
-    from collections import Counter
-    norm = lambda t: re.sub(r"[^0-9A-Za-z가-힣]", "", t or "")
-    tiny = [s for s in segments if s.get("words") and (s["end"] - s["start"]) <= max_sec and norm(s.get("text"))]
-    cnt = Counter(norm(s["text"]) for s in tiny)
-    bad = {t for t, c in cnt.items() if c >= min_count}
-    n = 0
-    for s in tiny:
-        if norm(s["text"]) in bad:
-            s["words"], s["text"] = [], ""
-            n += 1
-    return n
-
-
 _INNER_COMMA_RE = re.compile(r"(?<=[가-힣0-9A-Za-z]),(?=[가-힣A-Za-z])")
 
 
@@ -4641,9 +4622,6 @@ async def process_video(
                 n_odd = drop_odd_syllable_words(raw_subs, script_text)
                 if n_odd:
                     yield f"data: {json.dumps({'step': 'asr', 'msg': f'이상한 글자 받아쓰기 제거 {n_odd}개 (걳·뻇 등)'})}\n\n"
-                n_tiny = drop_tiny_repeat_hallucination(raw_subs)
-                if n_tiny:
-                    yield f"data: {json.dumps({'step': 'asr', 'msg': f'짧은 잡음 클립의 같은 말 반복 환각 제거 {n_tiny}개'})}\n\n"
                 n_rare = drop_rare_latin(raw_subs, {w.lower() for w in script_text.split()})
                 if n_rare:
                     msg_r = f"한 번만 나온 영문 환각 제거 {n_rare}개 (QUES 등)"

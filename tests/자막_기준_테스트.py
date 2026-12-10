@@ -339,17 +339,11 @@ def run_broll():
         # 종류별 기본 자리 (사용자 지정 2026-12): 뉴스 아래 · 차트 가운데 · 영상·이미지 아래
         ([S.choose_broll_slot(k, 4_000_000, ["video_full"]) for k in ("article", "chart", "video", "image")]
          == ["article_bottom", "chart_center", "video_bottom", "image_bottom"], "종류별 기본 자리"),
-        # 사용자 SRT(C4539) 실측: 더듬은 소리 '걳는 걸' '로뻇', 0.3~0.5초 잡음 클립마다 '에스피지,'
+        # 사용자 SRT(C4539) 실측: 더듬은 소리 '걳는 걸' '로뻇', 
         ((lambda sg: (S.drop_odd_syllable_words(sg, "로봇 눈을 만드는"), [x["text"] for x in sg])[1])(
             [{"start": 0, "end": 1, "text": "걳는 걸 도와주", "words": [{"word": "걳는"}, {"word": "걸"}, {"word": "도와주"}]},
              {"start": 1, "end": 2, "text": "로봇 로뻇 눈을", "words": [{"word": "로봇"}, {"word": "로뻇"}, {"word": "눈을"}]}])
          == ["걸 도와주", "로봇 눈을"], "이상한 글자 받아쓰기 지우기"),
-        ((lambda sg: (S.drop_tiny_repeat_hallucination(sg), [x["text"] for x in sg])[1])(
-            [{"start": i, "end": i + 0.4, "text": "에스피지,", "words": [{"word": "에스피지,"}]} for i in range(3)]
-            + [{"start": 9, "end": 9.5, "text": "오케이?", "words": [{"word": "오케이?"}]},
-               {"start": 10, "end": 10.5, "text": "오케이?", "words": [{"word": "오케이?"}]},
-               {"start": 11, "end": 13, "text": "만드는 삼현이랑 에스피지,", "words": [{"word": "만드는"}]}])
-         == ["", "", "", "오케이?", "오케이?", "만드는 삼현이랑 에스피지,"], "짧은 잡음 클립 반복 환각만 지우기"),
         (S._media_segment_dict("a", "b", 0, 1, 0, True, {"scale": 0.79, "x": 0, "y": 0})["uniform_scale"]["value"] == 1.0
          and S._media_segment_dict("a", "b", 0, 1, 0, True, {"scale": 0.79, "x": 0, "y": 0})["clip"]["scale"] == {"x": 0.79, "y": 0.79},
          "자료 크기는 clip.scale 에만 (uniform 1.0 — 캡컷에서 고칠 때 찌그러짐 방지)"),
