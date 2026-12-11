@@ -583,6 +583,84 @@ def split_clips_at_repeats(keep_ranges: list[tuple[float, float, int, int]],
     return out, n_split
 
 
+LAST_TAKE_BACK = 100     # 대본에서 지금 자리보다 이만큼(글자) 앞까지는 '다시 말하기'로 본다
+LAST_TAKE_FWD = 80       # 지금 자리보다 이만큼 뒤까지 찾는다 (엉뚱한 곳으로 튀지 않게)
+LAST_TAKE_MIN = 0.5      # 대본과 이만큼은 맞아야 대본 문장으로 본다 (아니면 잡담·빈 클립)
+
+
+def select_last_takes(keep_ranges: list[tuple[float, float, int, int]], segments: list[dict],
+                      script_text: str) -> tuple[list, list, list[str]]:
+    """
+    문장마다 마지막으로 다시 말한 테이크만 남긴다 (사용자 요청 2026-12, 직접 편집본 C4552 와 비교해 만든 규칙).
+      - 클립마다 대본의 어디를 말했는지 찾는다 (지금 자리 근처에서만).
+      - 앞에서 말한 자리부터 다시 말하기 시작하면, 그 자리 이후에 남겨 둔 클립은 엔지로 버린다.
+      - 대본과 거의 안 맞는 클립(잡담·빈 클립)은 버린다. 뒤로 가는 아주 짧은 조각(3글자 이하)도 버린다.
+      - 남긴 두 클립 사이에 0.5초 안으로 낀 클립은 같은 테이크로 보고 살린다 ('명이', '사라진').
+    반환: (남은 keep_ranges, 남은 segments, 버린 클립 글자들)
+    """
+    import difflib
+    norm = lambda t: re.sub(r"[^0-9A-Za-z가-힣]", "", t or "")
+    S = norm(script_text)
+    if not S or not keep_ranges:
+        return keep_ranges, segments, []
+
+    def locate(n: str, ptr: int):
+        L = len(n)
+        best = None
+        for m in re.finditer(re.escape(n[:min(3, L)]), S):
+            c = m.start()
+            d = c - ptr
+            if not (-LAST_TAKE_BACK <= d <= LAST_TAKE_FWD):
+                continue
+            r = difflib.SequenceMatcher(None, S[c:c + L + 3], n, autojunk=False).ratio()
+            sc = r - abs(d) / 2000
+            if best is None or sc > best[0]:
+                best = (sc, r, c, c + L)
+        if best is None and L >= 6:
+            # 근처에 없으면 대본 전체에서 아주 잘 맞는 곳 (대본을 건너뛰고 말한 경우 다시 맞추기)
+            for m in re.finditer(re.escape(n[:3]), S):
+                c = m.start()
+                if c < ptr:                     # 다시 맞추기는 앞으로만 (뒤로 튀면 멀쩡한 테이크까지 지움)
+                    continue
+                r = difflib.SequenceMatcher(None, S[c:c + L + 3], n, autojunk=False).ratio()
+                if r >= 0.8 and (best is None or r > best[1]):
+                    best = (r, r, c, c + L)
+        return best
+
+    texts = [norm(segments[i].get("text")) if i < len(segments) else "" for i in range(len(keep_ranges))]
+    chosen: list[tuple[int, int, int]] = []      # (클립 번호, 대본 시작, 대본 끝)
+    ptr = 0
+    for i, n in enumerate(texts):
+        if not n:
+            continue
+        loc = locate(n, ptr)
+        if not loc or loc[1] < LAST_TAKE_MIN:
+            continue
+        _sc, _r, st, en = loc
+        if len(n) < 4 and st < ptr - 2:
+            continue
+        chosen = [c for c in chosen if c[1] < st - 1]     # 다시 시작한 자리부터 뒤에 있던 테이크는 엔지
+        chosen.append((i, st, en))
+        ptr = en
+    keep = {c[0] for c in chosen}
+    # 남긴 클립 사이에 바짝 붙어 낀 짧은 조각은 같은 테이크 (원본에서 0.5초 안)
+    for i in range(1, len(keep_ranges) - 1):
+        if i not in keep and (i - 1) in keep and (i + 1) in keep and texts[i]:
+            if keep_ranges[i][0] - keep_ranges[i - 1][1] < 0.5 and keep_ranges[i + 1][0] - keep_ranges[i][1] < 0.5:
+                keep.add(i)
+    dropped = [(segments[i].get("text") or "").strip() or "(빈 클립)" for i in range(len(keep_ranges)) if i not in keep]
+    new_ranges, new_segs, tl = [], [], 0
+    for i, (a, b, _s, _e) in enumerate(keep_ranges):
+        if i not in keep:
+            continue
+        dur = _e - _s
+        new_ranges.append((a, b, tl, tl + dur))
+        tl += dur
+        if i < len(segments):
+            new_segs.append(segments[i])
+    return new_ranges, new_segs, dropped
+
+
 def _same_line(a: str, b: str, sim: float = 0.9) -> bool:
     """두 클립이 '같은 말'인지 (엔지컷 판정). 띄어쓰기·문장부호는 무시."""
     a = re.sub(r"[^0-9A-Za-z가-힣]", "", a)
@@ -4472,6 +4550,7 @@ async def process_video(
     sub_y: float | None = None,  # 자막 위치 (draft 값, 예: -0.1941). 없으면 화면 비율 기본값
     gain_db: float = 17.0,       # 소리를 이만큼 키운 뒤 컷편집 (사용자 지정 2026-12: 17dB). 0이면 그대로
     ng_restart: bool = True,     # 한 클립 안에서 말을 다시 시작한 앞부분(엔지) 지우기
+    last_take: bool = False,     # 문장마다 마지막으로 다시 말한 테이크만 남기기 (대본 필요)
 ):
     # POST body(JSON)로 대본 + 이어붙일 파일 목록을 받는다:
     #   {"script": "...", "append_files": ["C:/a.mp4", "C:/b.jpg"], "image_dur": 3.0}
@@ -4678,6 +4757,21 @@ async def process_video(
                         yield f"data: {json.dumps({'step': 'asr', 'msg': f'반복 엔지컷 {len(dropped)}개 삭제 → 클립 {len(keep_ranges)}개'})}\n\n"
                     else:
                         yield f"data: {json.dumps({'step': 'asr', 'msg': '반복 엔지컷: 삭제할 짧은 중복 없음'})}\n\n"
+
+                # ── 문장마다 마지막 잘된 테이크만 (켰을 때만, 대본 필요) ──
+                if last_take:
+                    if not script_text.strip():
+                        yield f"data: {json.dumps({'step': 'asr', 'msg': '⚠ 마지막 테이크만 남기기는 대본이 있어야 해요 — 이번엔 건너뜁니다'})}\n\n"
+                    else:
+                        n_before = len(keep_ranges)
+                        keep_ranges, raw_subs, _lt_drop = select_last_takes(keep_ranges, raw_subs, script_text)
+                        _sh = ' / '.join(x[:14] for x in _lt_drop[:10]) + (' …' if len(_lt_drop) > 10 else '')
+                        yield f"data: {json.dumps({'step': 'asr', 'msg': f'마지막 테이크만 남기기: 클립 {n_before}개 → {len(keep_ranges)}개 (엔지·잡담 {len(_lt_drop)}개 버림)'})}\n\n"
+                        if _lt_drop:
+                            yield f"data: {json.dumps({'step': 'asr', 'msg': '  버린 것: ' + _sh})}\n\n"
+                        if not keep_ranges:
+                            yield f"data: {json.dumps({'step': 'error', 'msg': '마지막 테이크만 남기기에서 남은 클립이 없어요 — 대본이 이 영상 것인지 확인하거나 이 옵션을 끄고 다시 해주세요.'})}\n\n"
+                            return
 
                 # ── 같은 말이 바로 반복되면 그 자리에서 영상 클립을 자른다 ──
                 # ── 다음 클립에서 다시 시작한 말의 앞머리가 이 클립 끝에 남은 것 떼기 ──
