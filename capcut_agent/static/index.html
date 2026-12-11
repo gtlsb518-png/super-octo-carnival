@@ -394,16 +394,6 @@
         예) "삼성이 / 삼성이 주가 / 삼성이 주가 반영이 됐어" → 마지막 "삼성이 주가 반영이 됐어"만 남김.
         앞말을 글자 그대로 다시 시작했을 때만 지워요 ("받아 받아" 같은 건 자르기만). (자막 켜야 동작)
       </div>
-      <label style="display:flex; align-items:center; gap:8px; cursor:pointer; font-size:12px; margin-top:12px;">
-        <input type="checkbox" id="last-take" style="accent-color:var(--accent);"
-          onchange="try{localStorage.setItem('last-take', this.checked ? '1' : '0')}catch(e){}" />
-        <span>🎯 문장 끝까지 된 테이크만 남기기 <span style="color:var(--warn);">(시험 기능)</span></span>
-      </label>
-      <div style="font-size:11px; color:var(--dim); margin-top:6px; line-height:1.6; padding-left:22px;">
-        문장이 끝까지 이어진 클립만 남겨요 (중간에 잘려도 끝까지 이어지면 하나로 봐요). 하다 만 엔지·조각은 버리고,
-        같은 문장을 끝까지 여러 번 했으면 마지막 것만. 대본이 있으면 대본에 없는 잡담도 버려요 (대본 없어도 동작).
-        버린 것은 아래 로그에 나와요. 이상하면 끄면 예전과 똑같아요.
-      </div>
     </div>
   </div>
 
@@ -901,7 +891,7 @@
     const ngShort = chk('ng-on') ? num('ng-short', 1.5) : 0;
 
     const xhr = new XMLHttpRequest();
-    xhr.open('POST', `/api/process?video_path=${encoded}&noise_db=${noiseDb}&min_silence=${minSil}&use_subtitle=${useSub}&ratio=${encodeURIComponent(ratio)}&max_sub_chars=${maxChars}${ratio === '9:16' ? '&sub_y=' + subYNorm() : ''}&head_trim=${headTrim}&tail_trim=${tailTrim}&min_clip=${minClip}&ng_short=${ngShort}&ng_restart=${chk('ng-restart', true)}&last_take=${chk('last-take', false)}&auto_noise=${autoNoise}&gain_db=${Math.max(0, Math.min(20, val('gain-db', 17)))}`);
+    xhr.open('POST', `/api/process?video_path=${encoded}&noise_db=${noiseDb}&min_silence=${minSil}&use_subtitle=${useSub}&ratio=${encodeURIComponent(ratio)}&max_sub_chars=${maxChars}${ratio === '9:16' ? '&sub_y=' + subYNorm() : ''}&head_trim=${headTrim}&tail_trim=${tailTrim}&min_clip=${minClip}&ng_short=${ngShort}&ng_restart=${chk('ng-restart', true)}&auto_noise=${autoNoise}&gain_db=${Math.max(0, Math.min(20, val('gain-db', 17)))}`);
 
     xhr.setRequestHeader('Content-Type', 'application/json');
 
@@ -1395,7 +1385,6 @@
     try { const v = localStorage.getItem('sub-y'); if (v !== null) document.getElementById('sub-y').value = v; } catch (e) {}
     try { const v = localStorage.getItem('gain-db'); if (v !== null) document.getElementById('gain-db').value = v; } catch (e) {}
     try { const v = localStorage.getItem('ng-restart'); if (v !== null) document.getElementById('ng-restart').checked = v === '1'; } catch (e) {}
-    try { document.getElementById('last-take').checked = localStorage.getItem('last-take') === '1'; } catch (e) {}
     try { document.getElementById('broll-in-cut').checked = localStorage.getItem('broll-in-cut') === '1'; } catch (e) {}
   })();
 

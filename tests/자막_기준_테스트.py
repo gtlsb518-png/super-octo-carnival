@@ -353,13 +353,6 @@ def run_broll():
             [{"start": 0, "end": 2.5, "text": "", "words": [{"word": w, "start": i * 0.35, "end": i * 0.35 + 0.3}
               for i, w in enumerate("삼성이 삼성이 주가 삼성이 주가 반영이 됐어".split())]}], 0.2, False)[0][0][0] == 0,
          "끄면 예전처럼 자르기만"),
-        # 마지막 잘된 테이크만: 엔지 테이크·잡담은 버리고 마지막으로 다시 말한 것만
-        ([x[0] for x in S.select_last_takes(
-            [(i * 2.0, i * 2.0 + 1.5, i * 1_500_000, (i + 1) * 1_500_000) for i in range(6)],
-            [{"text": t} for t in ["그래서 내년", "그래서 내년 두 번 인상이", "좀 한 번 갈게",
-                                   "그래서 내년 두 번 인상이 됐는데", "생각보다 세게 나온 거지", "생각보다 세게 나온 거지"]],
-            "그래서 내년 두 번 인상이 됐는데, 생각보다 세게 나온 거지.")[0]] == [6.0, 10.0],
-         "마지막 잘된 테이크만 남기기"),
         (S._media_segment_dict("a", "b", 0, 1, 0, True, {"scale": 0.79, "x": 0, "y": 0})["uniform_scale"]["value"] == 1.0
          and S._media_segment_dict("a", "b", 0, 1, 0, True, {"scale": 0.79, "x": 0, "y": 0})["clip"]["scale"] == {"x": 0.79, "y": 0.79},
          "자료 크기는 clip.scale 에만 (uniform 1.0 — 캡컷에서 고칠 때 찌그러짐 방지)"),

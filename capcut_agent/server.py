@@ -583,123 +583,6 @@ def split_clips_at_repeats(keep_ranges: list[tuple[float, float, int, int]],
     return out, n_split
 
 
-# ── 문장 끝까지 된 테이크만 남기기 (시험 기능, 기본 끔) ──
-# 사용자 아이디어(2026-12): "대본이 있든 없든, 엔지컷 말고 문장 끝까지 된 클립들로.
-#   중간에 한두 번 잘려도 그 문장이 끝까지 이어지면 하나로 보는 거지"
-LT_GAP = 3.0         # 이보다 오래 쉬고 다시 말하면 앞의 하다 만 문장은 버린다 (초)
-LT_BACKWIN = 30.0    # 방금 끝낸 문장을 이 시간 안에 처음부터 다시 말하면 앞 문장은 엔지 (초)
-LT_DUPWIN = 40.0     # 이 시간 안에 같은 문장을 끝까지 또 하면 마지막 것만 (초)
-LT_MINLEN = 6        # 이보다 짧은 '문장'은 조각으로 본다 (?! 로 끝나면 예외)
-_LT_END_RE = re.compile(r"(다|요|야|지|어|아|해|돼|봐|자|대|래|네|냐|까|걸|게|거든|잖아|든요|군|니|죠)$")
-_LT_NOT_END = {"지금", "이제", "먼저", "같이", "그래서", "근데", "그리고", "그러니깐", "일단", "오늘",
-               "이걸", "바로", "다시", "또", "더", "다"}
-
-
-def _lt_norm(t: str) -> str:
-    return re.sub(r"[^0-9A-Za-z가-힣]", "", t or "")
-
-
-def _lt_ends(t: str) -> bool:
-    """이 클립 말이 문장 끝으로 끝나는가 (?!. 또는 종결 어미). 쉼표로 끝나면 이어지는 말."""
-    t = (t or "").strip()
-    if not t:
-        return False
-    if t[-1] in "?!.":
-        return True
-    if t[-1] == ",":
-        return False
-    w = re.sub(r"[^0-9A-Za-z가-힣%]", "", t.split()[-1])
-    if w in _LT_NOT_END or len(w) < 2:
-        return False
-    return bool(_LT_END_RE.search(w))
-
-
-def _lt_restart(n: str, m: str) -> bool:
-    """n 이 m 을 처음부터 다시 말한 것인가 (앞부분이 거의 같음)"""
-    import difflib
-    p = min(len(n), len(m))
-    if p < 2 or n[:2] != m[:2]:
-        return False
-    return difflib.SequenceMatcher(None, n[:p], m[:p], autojunk=False).ratio() >= 0.7
-
-
-def _lt_cover(a: str, b: str) -> float:
-    """a 글자가 b 안에 얼마나 들어 있나"""
-    import difflib
-    if not a:
-        return 0.0
-    m = difflib.SequenceMatcher(None, a, b, autojunk=False)
-    return sum(x.size for x in m.get_matching_blocks()) / len(a)
-
-
-def select_last_takes(keep_ranges: list[tuple[float, float, int, int]], segments: list[dict],
-                      script_text: str = "") -> tuple[list, list, list[str]]:
-    """
-    문장 끝까지 된 테이크만 남긴다 (대본 없어도 됨).
-      1) 클립을 이어 붙여 '문장'을 만든다 — 문장 끝(종결 어미 · ?!)이 나올 때까지. 중간에 잘린 클립도 하나로 본다.
-      2) 문장 도중에 앞말을 처음부터 다시 말하면, 다시 말한 자리부터 새로 시작 (앞의 하다 만 부분은 버림).
-         한참(LT_GAP) 쉬었다 다시 말해도 앞의 하다 만 부분은 버림.
-      3) 방금 끝낸 문장을 LT_BACKWIN 안에 처음부터 다시 말하면 앞 문장은 엔지로 버림.
-      4) 문장 끝까지 못 간 조각은 버림. 같은 문장을 끝까지 여러 번 했으면 마지막 것만.
-      5) 대본이 있으면 대본과 거의 안 맞는 문장(잡담)도 버림.
-    C4552 직접 편집본과 비교: 82% 같음. C4561: 자막 421 → 114.
-    반환: (남은 keep_ranges, 남은 segments, 버린 클립 글자들)
-    """
-    if not keep_ranges:
-        return keep_ranges, segments, []
-    txt = [(segments[i].get("text") or "") if i < len(segments) else "" for i in range(len(keep_ranges))]
-    runs: list[list[int]] = []
-    cur: list[int] = []
-    for i, (a, b, _s, _e) in enumerate(keep_ranges):
-        n = _lt_norm(txt[i])
-        if not n:
-            continue
-        if cur and a - keep_ranges[cur[-1]][1] > LT_GAP:
-            cur = []
-        hit = False
-        for k, ci in enumerate(cur):
-            if _lt_restart(n, _lt_norm(txt[ci])):
-                cur, hit = cur[:k], True
-                break
-        if not hit and not cur:
-            for r_i in range(len(runs) - 1, -1, -1):
-                r = runs[r_i]
-                if a - keep_ranges[r[0]][0] > LT_BACKWIN:
-                    break
-                cut = next((k for k, ci in enumerate(r) if _lt_restart(n, _lt_norm(txt[ci]))), None)
-                if cut is not None:
-                    runs[r_i] = r[:cut]
-                    runs = [x for x in runs[:r_i + 1] if x]
-                    break
-        cur.append(i)
-        if _lt_ends(txt[i]):
-            if len(_lt_norm(" ".join(txt[j] for j in cur))) >= LT_MINLEN or txt[i].strip()[-1:] in "?!":
-                runs.append(cur)
-            cur = []
-    S = _lt_norm(script_text)
-    keep: list[list[int]] = []
-    for r in runs:
-        rt = _lt_norm(" ".join(txt[i] for i in r))
-        if S and _lt_cover(rt, S) < 0.5:          # 대본에 없는 말(잡담)
-            continue
-        ra = keep_ranges[r[0]][0]
-        keep = [k for k in keep if not (ra - keep_ranges[k[0]][0] < LT_DUPWIN
-                                        and _lt_cover(_lt_norm(" ".join(txt[i] for i in k)), rt) >= 0.5)]
-        keep.append(r)
-    keep_set = {i for r in keep for i in r}
-    dropped = [txt[i].strip() or "(빈 클립)" for i in range(len(keep_ranges)) if i not in keep_set]
-    new_ranges, new_segs, tl = [], [], 0
-    for i, (a, b, _s, _e) in enumerate(keep_ranges):
-        if i not in keep_set:
-            continue
-        dur = _e - _s
-        new_ranges.append((a, b, tl, tl + dur))
-        tl += dur
-        if i < len(segments):
-            new_segs.append(segments[i])
-    return new_ranges, new_segs, dropped
-
-
 def _same_line(a: str, b: str, sim: float = 0.9) -> bool:
     """두 클립이 '같은 말'인지 (엔지컷 판정). 띄어쓰기·문장부호는 무시."""
     a = re.sub(r"[^0-9A-Za-z가-힣]", "", a)
@@ -4589,7 +4472,6 @@ async def process_video(
     sub_y: float | None = None,  # 자막 위치 (draft 값, 예: -0.1941). 없으면 화면 비율 기본값
     gain_db: float = 17.0,       # 소리를 이만큼 키운 뒤 컷편집 (사용자 지정 2026-12: 17dB). 0이면 그대로
     ng_restart: bool = True,     # 한 클립 안에서 말을 다시 시작한 앞부분(엔지) 지우기
-    last_take: bool = False,     # 문장 끝까지 된 테이크만 남기기 (시험 기능, 대본 없어도 됨)
 ):
     # POST body(JSON)로 대본 + 이어붙일 파일 목록을 받는다:
     #   {"script": "...", "append_files": ["C:/a.mp4", "C:/b.jpg"], "image_dur": 3.0}
@@ -4796,19 +4678,6 @@ async def process_video(
                         yield f"data: {json.dumps({'step': 'asr', 'msg': f'반복 엔지컷 {len(dropped)}개 삭제 → 클립 {len(keep_ranges)}개'})}\n\n"
                     else:
                         yield f"data: {json.dumps({'step': 'asr', 'msg': '반복 엔지컷: 삭제할 짧은 중복 없음'})}\n\n"
-
-                # ── 문장마다 마지막 잘된 테이크만 (켰을 때만, 대본 필요) ──
-                if last_take:
-                    if True:
-                        n_before = len(keep_ranges)
-                        keep_ranges, raw_subs, _lt_drop = select_last_takes(keep_ranges, raw_subs, script_text)
-                        _sh = ' / '.join(x[:14] for x in _lt_drop[:10]) + (' …' if len(_lt_drop) > 10 else '')
-                        yield f"data: {json.dumps({'step': 'asr', 'msg': f'문장 끝까지 된 테이크만 남기기: 클립 {n_before}개 → {len(keep_ranges)}개 (엔지·잡담 {len(_lt_drop)}개 버림)'})}\n\n"
-                        if _lt_drop:
-                            yield f"data: {json.dumps({'step': 'asr', 'msg': '  버린 것: ' + _sh})}\n\n"
-                        if not keep_ranges:
-                            yield f"data: {json.dumps({'step': 'error', 'msg': '문장 끝까지 된 테이크만 남기기에서 남은 클립이 없어요 — 이 옵션을 끄고 다시 해주세요.'})}\n\n"
-                            return
 
                 # ── 같은 말이 바로 반복되면 그 자리에서 영상 클립을 자른다 ──
                 # ── 다음 클립에서 다시 시작한 말의 앞머리가 이 클립 끝에 남은 것 떼기 ──
