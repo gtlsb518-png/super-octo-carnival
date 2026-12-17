@@ -274,6 +274,9 @@
   <div class="logo">C</div>
   <h1>CapCut Agent</h1>
   <span>무음 자동 컷편집 v2.0</span>
+  <div style="flex:1;"></div>
+  <button class="btn btn-ghost" onclick="resetWork()"
+          title="영상 파일·대본·자료 칸을 지우고 처음부터">🗑 새로 시작</button>
 </header>
 
 <main>
@@ -350,8 +353,8 @@
                  oninput="document.getElementById('head-val').textContent = (this.value > 0 ? '+' : '') + this.value + ' ms'" />
         </div>
         <div class="setting-item">
-          <label>클립 뒤 여유 <span id="tail-val">-10 ms</span></label>
-          <input type="range" id="tail-pad" min="-400" max="400" value="-10" step="10"
+          <label>클립 뒤 여유 <span id="tail-val">+30 ms</span></label>
+          <input type="range" id="tail-pad" min="-400" max="400" value="30" step="10"
                  oninput="document.getElementById('tail-val').textContent = (this.value > 0 ? '+' : '') + this.value + ' ms'" />
         </div>
       </div>
@@ -394,6 +397,24 @@
         예) "삼성이 / 삼성이 주가 / 삼성이 주가 반영이 됐어" → 마지막 "삼성이 주가 반영이 됐어"만 남김.
         앞말을 글자 그대로 다시 시작했을 때만 지워요 ("받아 받아" 같은 건 자르기만). (자막 켜야 동작)
       </div>
+      <label style="display:flex; align-items:center; gap:8px; cursor:pointer; font-size:12px; margin-top:12px;">
+        <input type="checkbox" id="split-audio" style="accent-color:var(--accent);"
+          onchange="try{localStorage.setItem('split-audio', this.checked ? '1' : '0')}catch(e){}" />
+        <span>🔊 오디오 분리 — 영상 소리를 별도 오디오 트랙으로 빼기</span>
+      </label>
+      <div style="font-size:11px; color:var(--dim); margin-top:6px; line-height:1.6; padding-left:22px;">
+        메인 영상은 무음으로 두고, 같은 컷으로 자른 오디오가 아래 트랙에 따로 들어갑니다.
+        소리만 따로 조절·편집할 때 켜세요.
+      </div>
+      <label style="display:flex; align-items:center; gap:8px; cursor:pointer; font-size:12px; margin-top:12px;">
+        <input type="checkbox" id="script-takes" checked style="accent-color:var(--accent);"
+          onchange="try{localStorage.setItem('script-takes', this.checked ? '1' : '0')}catch(e){}" />
+        <span>🎬 대본 기준 NG 테이크 정리 — 같은 문장 여러 번 찍은 것 중 하나만 남기기</span>
+      </label>
+      <div style="font-size:11px; color:var(--dim); margin-top:6px; line-height:1.6; padding-left:22px;">
+        대본이 있을 때만 동작합니다. 대본을 한 번 읽는 데 쓰인 테이크만 남기고
+        나머지 반복·잡담 구간은 버립니다.
+      </div>
     </div>
   </div>
 
@@ -417,14 +438,14 @@
     <div class="card-title">자막 설정</div>
     <div style="display:flex; align-items:center; gap:14px;">
       <label style="display:flex; align-items:center; gap:8px; cursor:pointer;">
-        <input type="checkbox" id="use-subtitle" style="width:16px; height:16px; accent-color:var(--accent);" />
+        <input type="checkbox" id="use-subtitle" checked style="width:16px; height:16px; accent-color:var(--accent);" />
         <span style="font-size:12px;">Whisper 자동 자막 생성 (한국어)</span>
       </label>
       <span style="font-size:11px; color:var(--muted);">GPU large-v3 · 처음 켜면 자동 설치 + 모델 다운로드 (~3GB, 시간 걸림)</span>
     </div>
     <div style="margin-top:14px; max-width:360px;">
       <label style="display:flex; align-items:center; gap:8px; cursor:pointer;">
-        <input type="checkbox" id="auto-sub-chars" checked
+        <input type="checkbox" id="auto-sub-chars"
                style="width:16px; height:16px; accent-color:var(--accent);"
                onchange="updateSubCharsUI()" />
         <span style="font-size:12px;">자막 한 줄 길이 자동 (화면 비율에 맞춤)</span>
@@ -459,8 +480,6 @@
         <span style="display:flex; gap:6px; flex-shrink:0; margin-left:10px;">
           <button class="btn btn-ghost" style="padding:5px 12px; font-size:11px; white-space:nowrap;"
                   onclick="document.getElementById('script-file').click()">📄 .txt 불러오기</button>
-          <button class="btn btn-ghost" style="padding:5px 12px; font-size:11px; white-space:nowrap;"
-                  onclick="resetWork()" title="저장된 대본·자료 칸을 지우고 처음부터">🗑 새로 시작</button>
           <button class="btn btn-primary" style="padding:5px 12px; font-size:11px; white-space:nowrap;"
                   onclick="wrapSentences()">✂ 문장마다 [ ] 만들기</button>
         </span>
@@ -627,6 +646,9 @@
     <button class="btn btn-primary" id="run-btn" onclick="runProcess()">
       ▶ draft 생성
     </button>
+    <button class="btn btn-ghost" id="cancel-btn" onclick="cancelProcess()" style="display:none; color:var(--warn);">
+      ⏹ 취소
+    </button>
     <button class="btn btn-ghost" onclick="clearLog()">로그 지우기</button>
     <div style="flex:1;"></div>
     <span id="status-text" style="color:var(--muted); font-size:11px;"></span>
@@ -675,6 +697,16 @@
       <div style="margin-top:16px; font-size:11px; color:var(--muted);">
         <p>📁 압축 해제 후 → <strong style="color:var(--text);">캡컷 草稿 폴더에 복사</strong>하면 자동 인식</p>
         <p style="margin-top:4px;">Windows: <code style="color:var(--accent);">%USERPROFILE%\AppData\Local\CapCut\User Data\Projects\com.lveditor.draft\</code></p>
+      </div>
+      <div id="sub-preview" style="display:none; margin-top:18px;">
+        <div style="font-size:12px; color:var(--muted); margin-bottom:8px;">
+          📝 자막 미리보기 — 틀린 줄을 고치고 [수정한 자막으로 다시 만들기]를 누르세요.
+          빈칸으로 비우면 그 자막은 지워집니다. (시간은 그대로)
+        </div>
+        <div id="sub-preview-list" style="max-height:320px; overflow-y:auto; border:1px solid var(--border); border-radius:var(--radius); padding:8px;"></div>
+        <button class="btn btn-primary" id="rebuild-btn" onclick="rebuildSubtitles()" style="margin-top:10px;">
+          ✏ 수정한 자막으로 다시 만들기
+        </button>
       </div>
       <div class="silence-list" id="silence-list"></div>
     </div>
@@ -735,7 +767,7 @@
   // ── 자막 글자 수: 자동(비율 맞춤) / 직접 지정 전환 ──────────
   const AUTO_SUB_CHARS = { '9:16': 12, '16:9': 20 };   // 서버 CANVAS_PRESETS 와 동일
   function updateSubCharsUI() {
-    const auto = chk('auto-sub-chars', true);
+    const auto = chk('auto-sub-chars', false);
     const ratioSel = document.querySelector('input[name="ratio"]:checked');
     const ratio = ratioSel ? ratioSel.value : '9:16';
     const box = document.getElementById('manual-chars-box');
@@ -870,6 +902,7 @@
     currentSrtName = null;
     document.getElementById('progress-wrap').style.display = 'block';
     document.getElementById('status-text').textContent = '처리 중...';
+    document.getElementById('cancel-btn').style.display = '';
     setProgress('upload');
 
     const autoNoise = chk('auto-noise', true);
@@ -879,19 +912,19 @@
     const ratioSel = document.querySelector('input[name="ratio"]:checked');
     const ratio   = ratioSel ? ratioSel.value : '9:16';
     // 자동이면 0을 보내고, 서버가 화면 비율에 맞는 글자 수를 정한다
-    const maxChars = chk('auto-sub-chars', true) ? 0 : num('max-sub-chars', 12);
+    const maxChars = chk('auto-sub-chars', false) ? 0 : num('max-sub-chars', 12);
     const encoded = encodeURIComponent(videoPath);
 
     // 컷 여유: 화면은 "여유(+ 면 더 남김)", 서버는 "깎는 양" 이라 부호를 뒤집는다
     const headTrim = -num('head-pad', 20);
-    const tailTrim = -num('tail-pad', -10);
+    const tailTrim = -num('tail-pad', 30);
     const minClip  = chk('drop-short') ? num('min-clip', 0.7) : 0;
 
     // 같은 말 반복(엔지컷) 정리
     const ngShort = chk('ng-on') ? num('ng-short', 1.5) : 0;
 
     const xhr = new XMLHttpRequest();
-    xhr.open('POST', `/api/process?video_path=${encoded}&noise_db=${noiseDb}&min_silence=${minSil}&use_subtitle=${useSub}&ratio=${encodeURIComponent(ratio)}&max_sub_chars=${maxChars}${ratio === '9:16' ? '&sub_y=' + subYNorm() : ''}&head_trim=${headTrim}&tail_trim=${tailTrim}&min_clip=${minClip}&ng_short=${ngShort}&ng_restart=${chk('ng-restart', true)}&auto_noise=${autoNoise}&gain_db=${Math.max(0, Math.min(20, val('gain-db', 17)))}`);
+    xhr.open('POST', `/api/process?video_path=${encoded}&noise_db=${noiseDb}&min_silence=${minSil}&use_subtitle=${useSub}&ratio=${encodeURIComponent(ratio)}&max_sub_chars=${maxChars}${ratio === '9:16' ? '&sub_y=' + subYNorm() : ''}&head_trim=${headTrim}&tail_trim=${tailTrim}&min_clip=${minClip}&ng_short=${ngShort}&ng_restart=${chk('ng-restart', true)}&auto_noise=${autoNoise}&gain_db=${Math.max(0, Math.min(20, val('gain-db', 17)))}&split_audio=${chk('split-audio', false)}&script_takes=${chk('script-takes', true)}`);
 
     xhr.setRequestHeader('Content-Type', 'application/json');
 
@@ -905,8 +938,8 @@
       }
     };
 
-    xhr.onload  = () => { btn.disabled = false; document.getElementById('status-text').textContent = ''; };
-    xhr.onerror = () => { log('연결 오류: server.py가 실행 중인지 확인하세요', 'err'); btn.disabled = false; };
+    xhr.onload  = () => { btn.disabled = false; document.getElementById('status-text').textContent = ''; document.getElementById('cancel-btn').style.display = 'none'; };
+    xhr.onerror = () => { log('연결 오류: server.py가 실행 중인지 확인하세요', 'err'); btn.disabled = false; document.getElementById('cancel-btn').style.display = 'none'; };
     xhr.timeout = 0;
     const script = txt('script-text');
     const imageDur = num('image-dur', 2);
@@ -929,7 +962,7 @@
 
   function handleEvent(data) {
     setProgress(data.step);
-    const type = data.step === 'done' ? 'ok' : data.step === 'error' ? 'err' : 'info';
+    const type = data.step === 'done' ? 'ok' : (data.step === 'error' || data.step === 'cancelled') ? 'err' : 'info';
     log(data.msg, type);
 
     if (data.step === 'silence_done' && data.silences) showSilences(data.silences);
@@ -949,8 +982,50 @@
         log(`✅ 자막 클립 ${data.subtitle_count}개 타임라인에 삽입 완료`, 'ok');
       }
       renderBrollResult(data.broll);
+      renderSubPreview(data.subtitles);
       document.getElementById('result-section').style.display = 'block';
     }
+  }
+
+  async function cancelProcess() {
+    document.getElementById('cancel-btn').disabled = true;
+    try {
+      await fetch('/api/cancel', { method: 'POST' });
+      log('⏹ 취소 요청을 보냈어요 — 지금 단계가 끝나면 멈춥니다', 'warn');
+    } catch (e) { log('취소 요청 실패', 'err'); }
+    document.getElementById('cancel-btn').disabled = false;
+  }
+
+  function renderSubPreview(subs) {
+    const box = document.getElementById('sub-preview');
+    const list = document.getElementById('sub-preview-list');
+    if (!subs || !subs.length) { box.style.display = 'none'; return; }
+    const fmt = t => { const m = Math.floor(t / 60), sec = (t % 60).toFixed(1); return m ? `${m}:${sec.padStart(4, '0')}` : `${sec}초`; };
+    list.innerHTML = subs.map((c, i) =>
+      `<div style="display:flex; gap:8px; align-items:center; padding:3px 0;">
+         <span style="color:var(--dim); font-size:11px; white-space:nowrap; width:74px;">${fmt(c.start)}</span>
+         <input class="sub-edit" data-i="${i}" value="${escHtml(c.text).replace(/"/g, '&quot;')}"
+           style="flex:1; background:#000; border:1px solid var(--border); border-radius:4px;
+                  color:var(--text); font-size:13px; padding:5px 8px; outline:none;" />
+       </div>`).join('');
+    box.style.display = 'block';
+  }
+
+  async function rebuildSubtitles() {
+    const texts = [...document.querySelectorAll('.sub-edit')]
+      .sort((a, b) => a.dataset.i - b.dataset.i).map(el => el.value);
+    const btn = document.getElementById('rebuild-btn');
+    btn.disabled = true;
+    try {
+      const res = await fetch('/api/rebuild-subtitles', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ texts })
+      });
+      const data = await res.json();
+      if (data.success) log(`✏ 수정한 자막 ${data.subtitle_count}개로 draft를 다시 만들었어요. 캡컷에 다시 적용하세요.`, 'ok');
+      else log('다시 만들기 실패: ' + (data.error || '알 수 없는 오류'), 'err');
+    } catch (e) { log('다시 만들기 실패: 서버 연결 확인', 'err'); }
+    btn.disabled = false;
   }
 
   // ── 자료 결과 요약표 (빠진 자료는 맨 위에) ─────────────────
@@ -1005,7 +1080,7 @@
       const res = await fetch(`/api/copy-to-capcut/${encodeURIComponent(currentDraftName)}`, { method: 'POST' });
       const data = await res.json();
       if (data.success) {
-        log('✅ CapCut 폴더에 복사 완료! CapCut을 재시작하세요.', 'ok');
+        log('✅ CapCut 폴더에 복사 완료! CapCut을 재시작하세요.' + (data.backup ? ' (기존 같은 이름 프로젝트는 outputs/backups/캡컷복사전 에 백업해 뒀어요)' : ''), 'ok');
       } else {
         log('복사 실패: ' + (data.detail || '알 수 없는 오류'), 'err');
       }
@@ -1380,12 +1455,14 @@
     const H = SLOTS?.canvas?.h || 1920;
     return Number.isFinite(v) ? Math.max(-0.99, Math.min(0.99, v / H)) : (SLOTS?.canvas?.subtitle_y ?? -0.1941);
   }
-  function saveSubY() { try { localStorage.setItem('sub-y', document.getElementById('sub-y').value); } catch (e) {} }
+  function saveSubY() { try { localStorage.setItem('sub-y-v2', document.getElementById('sub-y').value); } catch (e) {} }
   (function initSubY() {
-    try { const v = localStorage.getItem('sub-y'); if (v !== null) document.getElementById('sub-y').value = v; } catch (e) {}
+    try { const v = localStorage.getItem('sub-y-v2'); if (v !== null) document.getElementById('sub-y').value = v; } catch (e) {}
     try { const v = localStorage.getItem('gain-db'); if (v !== null) document.getElementById('gain-db').value = v; } catch (e) {}
     try { const v = localStorage.getItem('ng-restart'); if (v !== null) document.getElementById('ng-restart').checked = v === '1'; } catch (e) {}
     try { document.getElementById('broll-in-cut').checked = localStorage.getItem('broll-in-cut') === '1'; } catch (e) {}
+    try { document.getElementById('split-audio').checked = localStorage.getItem('split-audio') === '1'; } catch (e) {}
+    try { const v = localStorage.getItem('script-takes'); if (v !== null) document.getElementById('script-takes').checked = v === '1'; } catch (e) {}
   })();
 
   // 차트 여러 개 자동 배치 — 서버 chart_multi_place 와 같은 계산
@@ -2071,11 +2148,21 @@
     log(`💾 지난 작업을 불러왔어요 (${when} 저장 · 괄호 ${brollModel.length}개 · 자료 ${n}개). 처음부터 하려면 '🗑 새로 시작'`, 'ok');
   }
   function resetWork() {
-    if (!confirm('대본과 자료 칸을 모두 지우고 처음부터 할까요?\n(자료 파일 자체는 지워지지 않아요)')) return;
+    if (!confirm('영상 파일·대본·자료 칸을 모두 지우고 처음부터 할까요?\n(파일 자체는 지워지지 않아요)')) return;
     try { localStorage.removeItem(WORK_KEY); } catch (e) {}
     numState.clear(); plainSecs = []; unmatched = [];
     document.getElementById('script-text').value = '';
+    // 넣어둔 영상 파일도 초기화
+    videoPath = null;
+    document.getElementById('video-path').value = '';
+    document.getElementById('file-info').textContent = '';
+    appendFiles = []; bgFiles = new Set();
+    if (typeof renderAppendList === 'function') renderAppendList();
+    document.getElementById('result-section').style.display = 'none';
+    document.getElementById('srt-section').style.display = 'none';
+    updateRunBtn();
     renderBroll(true);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
     log('새로 시작합니다', 'info');
   }
 

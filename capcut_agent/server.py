@@ -37,6 +37,44 @@ for d in [UPLOAD_DIR, OUTPUT_DIR, CUTOUT_DIR]:
 
 _draft_cache: dict[str, Path] = {}
 _asr_lock = asyncio.Lock()
+_cancel_event = threading.Event()      # 취소 버튼 → 처리 단계마다 확인
+_job_running = {"on": False}           # 동시 실행 방지
+_current_progress: dict = {}           # 인식 중 취소 신호를 클립 단위로 전달
+_last_job: dict = {}                   # 자막 수정 후 다시 만들 때 쓰는 마지막 작업 정보
+
+
+def _safe_child(parent: Path, name: str) -> Path:
+    """이름이 parent 바로 아래 폴더/파일 하나만 가리키게 한다 (../ 등으로 밖으로 못 나감)."""
+    if not name or "/" in name or "\\" in name or name in (".", ".."):
+        raise HTTPException(400, "이름이 올바르지 않습니다.")
+    return parent / name
+
+
+def _unique_file_name(parent: Path, filename: str) -> str:
+    """'이름.srt' -> 겹치면 '이름 (2).srt' (확장자 앞에 번호)."""
+    stem, suf = Path(filename).stem, Path(filename).suffix
+    if not (parent / filename).exists():
+        return filename
+    n = 2
+    while (parent / f"{stem} ({n}){suf}").exists():
+        n += 1
+    return f"{stem} ({n}){suf}"
+
+
+def _sanitize_name(name: str) -> str:
+    """윈도우 폴더 이름 금지 문자를 정리한다."""
+    cleaned = re.sub(r'[<>:"/\\|?*\x00-\x1f]', '_', name).strip().rstrip('. ')
+    return cleaned or "CapCut_Sequence"
+
+
+def _unique_name(parent: Path, name: str) -> str:
+    """같은 이름이 이미 있으면 '이름 (2)', '이름 (3)'… 으로 비켜 간다 (이전 draft를 지우지 않음)."""
+    if not (parent / name).exists():
+        return name
+    n = 2
+    while (parent / f"{name} ({n})").exists():
+        n += 1
+    return f"{name} ({n})"
 
 # Whisper 모델 lazy init
 _whisper_model = None
@@ -190,6 +228,8 @@ def build_cutouts(files: list[Path], out_dir: Path, stroke: bool, stroke_frac: f
     """배경제거 대상 이미지들을 투명 PNG로 미리 만들어 {원본경로: PNG경로} 로 돌려준다."""
     made: dict[str, str] = {}
     for i, f in enumerate(files):
+        if progress is not None and progress.get("cancel"):
+            break
         png = make_cutout_png(f, out_dir, stroke, stroke_frac)
         if png:
             made[str(f)] = str(png)
@@ -313,6 +353,17 @@ def extract_audio_wav(video_path: Path) -> Path | None:
     return out if out.exists() and out.stat().st_size > 1000 else None
 
 
+def extract_audio_file(video_path: Path, out: Path) -> Path | None:
+    """오디오 분리용: 영상 소리를 별도 오디오 파일(m4a)로 뽑는다."""
+    cmd = ["ffmpeg", "-y", "-v", "error", "-i", str(video_path),
+           "-vn", "-c:a", "aac", "-b:a", "192k", str(out)]
+    try:
+        subprocess.run(cmd, capture_output=True, timeout=600)
+    except Exception:
+        return None
+    return out if out.exists() and out.stat().st_size > 1000 else None
+
+
 def load_audio_16k(video_path: Path):
     """
     영상에서 오디오를 '딱 한 번만' 16kHz 모노로 뽑아 메모리에 올린다.
@@ -382,8 +433,13 @@ def auto_noise_db(audio_path: Path, min_silence_sec: float, total_duration: floa
 
 def get_video_duration(video_path: Path) -> float:
     cmd = ["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "json", str(video_path)]
-    r = subprocess.run(cmd, capture_output=True, text=True)
-    return float(json.loads(r.stdout)["format"]["duration"])
+    try:
+        r = subprocess.run(cmd, capture_output=True, text=True)
+        return float(json.loads(r.stdout)["format"]["duration"])
+    except Exception:
+        raise RuntimeError(
+            "영상 정보를 읽지 못했어요. 파일이 손상됐거나 지원하지 않는 형식일 수 있어요. "
+            f"({video_path.name})")
 
 
 def compute_keep_ranges(silences: list[dict], total_duration: float,
@@ -1263,6 +1319,8 @@ def transcribe_all_clips(video_path: Path,
         # 오디오를 못 뽑으면 예전처럼 클립마다 ffmpeg 로 인식 (안전망)
         segs = []
         for i, (ks, ke, _s, _e) in enumerate(keep_ranges):
+            if progress is not None and progress.get("cancel"):
+                segs.append(refine(ks, ke, [])); continue
             raw = transcribe_clip_words(video_path, ks, ke, script_text) if ke - ks >= 0.15 else []
             segs.append(refine(ks, ke, raw))
             if progress is not None:
@@ -1276,6 +1334,11 @@ def transcribe_all_clips(video_path: Path,
     lock = threading.Lock()
 
     def one_clip(i: int) -> None:
+        if progress is not None and progress.get("cancel"):
+            with lock:
+                n_done["n"] += 1
+                progress.update(done=n_done["n"], total=total)
+            return
         ks, ke = keep_ranges[i][0], keep_ranges[i][1]
         # 앞뒤 여유는 '잘라낸 무음 안에서만' — 옆 클립 소리는 절대 안 들어간다
         room_lo = ks - (keep_ranges[i - 1][1] if i else 0.0)
@@ -2142,7 +2205,165 @@ def limit_groups(groups: list[list[dict]], max_groups: int) -> list[list[dict]]:
         [w for g in out[max_groups - 1:] for w in g]]
 
 
+
+# ── 자막 줄나눔: 전체 최적화(DP) 방식 ──────────────────────────────
+# 기존 방식은 앞에서부터 한 조각씩 결정해서, 뒤를 못 보고 끊는 바람에
+# '가격이 크게 / 올랐고 그래서' 처럼 절이 섞이거나 앞 조각이 짧아지는 일이 있었다.
+# 새 방식은 클립 전체 단어열을 한 번에 보고, 기존 문법 점수(_break_score)를
+# 그대로 쓰면서 길이 균형까지 합친 비용이 가장 낮은 끊기 조합을 고른다.
+# 문법 규칙(숫자 안 쪼개기·관형형 뒤 금지·종결어미 등)은 전부 기존 점수에 들어 있다.
+_DP_CONJUNCTIONS = {"그리고", "그래서", "하지만", "그런데", "그러나", "또한",
+                    "한편", "즉", "따라서", "그러면", "특히", "결국", "근데"}
+
+
+def _dp_break_cost(words: list[dict], j: int, group_len: int) -> float:
+    """words[j-1] 뒤에서 끊는 비용. 낮을수록 좋은 자리."""
+    last, nxt = words[j - 1]["word"], words[j]["word"]
+    prev = words[j - 2]["word"] if j >= 2 else ""
+    score = _break_score(last, nxt, prev)
+    if score < 0:
+        cost = 100.0                     # 숫자 쪼개기 = 절대 금지
+    elif score == 0:
+        cost = 14.0                      # 이름+수치, 의존명사 앞 등
+    elif score <= 5:
+        cost = 5.5                       # 관형형·꾸미는 말 뒤
+    elif score <= 10:
+        cost = 2.2                       # 문법 신호 없음
+    elif score < 50:
+        cost = 1.0                       # 조사 뒤
+    elif score < 60:
+        cost = -0.4                      # 종결·절 꼬리
+    elif score < 80:
+        cost = -0.3                      # 연결어미 뒤
+    else:
+        cost = -3.8                      # 쉼표 뒤
+    if nxt.strip(",.?!") in _DP_CONJUNCTIONS:
+        cost -= 0.6                      # 접속부사 앞
+    # '실적이 좋아'처럼 -아/-어로 끝나는 서술형도 문장 끝으로 본다.
+    # (명사 '사과/효과'와 헷갈리지 않게 자주 쓰는 서술형만 목록으로 둔다)
+    final_like = last.rstrip(",.?!").endswith(
+        ("좋아", "싫어", "많아", "적어", "같아", "맞아", "달라", "비싸"))
+    if (_is_final_ending(last) or final_like) and group_len >= 5:
+        # 문장이 끝난 자리는 강하게 선호하되, '손해 봤잖아'처럼 어미처럼 생긴
+        # 명사 뒤에서 억지로 끊지는 않게 서술형만 더 강하게 준다.
+        strong = final_like or _is_verb_final_eo(last.rstrip(",.?!")) or last.endswith(
+            ("잖아", "거야", "이야", "예요", "어요", "아요", "죠"))
+        cost -= 6.0 if final_like else (4.0 if strong else 1.8)
+    if _is_adnominal_word(last.rstrip(",.?!")):
+        cost += 3.5                      # '물린 / 사람들' 관형형 뒤는 더 강하게 금지
+    if group_len < 7 and score < 80 and not final_like:
+        # 너무 짧은 조각에서 약한 신호로 끊지 않기
+        cost += (7 - group_len) * (3.0 if score <= 10 else 0.7)
+    return cost
+
+
+def _dp_chunk_unit(words: list[dict], max_chars: int, tolerance: int) -> list[list[dict]]:
+    """한 문장 단위 안에서 비용이 가장 낮은 끊기 조합을 고른다."""
+    n = len(words)
+    if n == 0:
+        return []
+    hard = max_chars + tolerance
+    pref = [0] * (n + 1)
+    for i, w in enumerate(words):
+        pref[i + 1] = pref[i] + _wlen(w) + (1 if i else 0)
+
+    def glen(i: int, j: int) -> int:
+        return pref[j] - pref[i] - (1 if i else 0)
+
+    INF = float("inf")
+    dp = [INF] * (n + 1)
+    nxt = [n] * (n + 1)
+    dp[n] = 0.0
+    for i in range(n - 1, -1, -1):
+        for j in range(i + 1, n + 1):
+            length = glen(i, j)
+            if length > hard + 8 and j > i + 1:
+                break
+            if dp[j] == INF:
+                continue
+            over = max(0, length - max_chars)
+            cost = over * over * 0.28                    # 목표보다 긴 쪽 벌점
+            if length < max_chars:                       # 짧은 쪽은 약하게
+                cost += ((max_chars - length) / max_chars) ** 2 * 1.2
+            if length > hard + 2:
+                cost += (length - (hard + 2)) * 3.0
+            # 2~3글자 조각 방지. 단, 문장이 끝나고 나온 짧은 강조('놉')는 예외
+            prev_strong = i > 0 and (
+                words[i - 1]["word"][-1:] in ",.?!…" or
+                _is_verb_final_eo(words[i - 1]["word"].rstrip(",.?!")))
+            if length <= 3 and n > 1 and not prev_strong:
+                cost += 5.0
+            elif length <= 5 and n > 1 and not prev_strong:
+                cost += 0.4
+            if j < n:
+                cost += _dp_break_cost(words, j, length)
+            cost += 0.15                                 # 조각 수 벌점(과분할 방지)
+            # 글자에 비해 표시 시간이 너무 짧은 조각은 조금 피한다
+            if "tl_start" in words[i] and "tl_end" in words[j - 1]:
+                dur = (words[j - 1]["tl_end"] - words[i]["tl_start"]) / 1e6
+                excess = length - dur * 11.0
+                if excess > 0:
+                    cost += excess * 0.08
+            if cost + dp[j] < dp[i] - 1e-9:
+                dp[i] = cost + dp[j]
+                nxt[i] = j
+    out, i = [], 0
+    while i < n:
+        j = nxt[i]
+        out.append(words[i:j])
+        i = j
+    return out
+
+
 def chunk_words_korean(words: list[dict], max_chars: int, tolerance: int = 3,
+                       gap_break_us: int = SUB_PAUSE_BREAK_US) -> list[list[dict]]:
+    """
+    연속된 단어열을 한국어 자막 조각으로 분할 (전체 최적화 방식).
+
+    - 구두점·긴 쉼·같은 말 반복 자리에서는 반드시 끊는다.
+    - 그 외에는 클립 전체를 보고 문법 점수(_break_score)와 길이 균형을
+      합친 비용이 가장 낮은 조합을 고른다. (기존 탐욕 방식의
+      '가격이 크게 / 올랐고 그래서' 같은 절 섞임을 막기 위함)
+    - 문제가 생기면 기존 방식(_chunk_words_korean_greedy)으로 폴백한다.
+    """
+    try:
+        prepared = format_money_tokens(
+            merge_number_tokens(split_inner_commas(words)))
+        if not prepared:
+            return []
+        units: list[list[dict]] = []
+        cur: list[dict] = []
+        for wi, wd in enumerate(prepared):
+            if cur and "tl_start" in wd and "tl_end" in cur[-1] and \
+                    wd["tl_start"] - cur[-1]["tl_end"] >= gap_break_us:
+                units.append(cur)
+                cur = []
+            cur.append(wd)
+            nxt_word = prepared[wi + 1]["word"] if wi + 1 < len(prepared) else ""
+            if not nxt_word:
+                break
+            if wd["word"][-1:] in ".?!…":
+                units.append(cur)
+                cur = []
+            elif _same_word(wd["word"], nxt_word):
+                units.append(cur)
+                cur = []
+        if cur:
+            units.append(cur)
+        groups: list[list[dict]] = []
+        for unit in units:
+            groups.extend(_dp_chunk_unit(unit, max_chars, tolerance))
+        if not groups:
+            raise ValueError("empty groups")
+        return _absorb_tiny_groups(
+            _rebalance_tail(groups, max_chars + tolerance + 2),
+            max_chars + tolerance + 3)
+    except Exception:
+        return _chunk_words_korean_greedy(words, max_chars, tolerance,
+                                          gap_break_us)
+
+
+def _chunk_words_korean_greedy(words: list[dict], max_chars: int, tolerance: int = 3,
                        gap_break_us: int = SUB_PAUSE_BREAK_US) -> list[list[dict]]:
     """
     연속된 단어열을 한국어 자막 조각으로 분할.
@@ -2286,6 +2507,317 @@ def fit_chunk_durations(chunks: list[dict], clip_start: int, clip_end: int) -> l
     return chunks
 
 
+def select_script_takes(keep_ranges, segments, script_text, head_trim=0.0, tail_trim=0.0):
+    """
+    대본 기준으로 NG 테이크를 정리한다.
+
+    같은 문장을 여러 번 찍으면 지금까지는 전부 남았다. 대본 단어열과
+    인식 단어열을 전체 정렬(DP)해서, 대본을 한 번 읽는 데 실제로 쓰인
+    단어만 남기고 나머지 테이크·잡담 클립은 버린다.
+    반환: (새 keep_ranges, 새 segments, 통계 dict)
+    대본과 너무 안 맞으면(다른 영상 대본 등) 원본 그대로 돌려준다.
+    """
+    script_original = [w for w in script_text.split() if _norm_token(w)]
+    script_tokens = [_norm_token(w) for w in script_original]
+    import bisect
+    starts = [ks for ks, _ke, _s, _e in keep_ranges]
+    def clip_of(t):
+        i = bisect.bisect_right(starts, t) - 1
+        if 0 <= i < len(keep_ranges) and keep_ranges[i][0] - 0.05 <= t <= keep_ranges[i][1] + 0.05:
+            return i
+        return -1
+    spoken = []          # (정규화 토큰, 클립번호, 시작, 끝, 원본 단어)
+    for seg in segments:
+        for w in seg.get("words") or []:
+            tok = _norm_token(w.get("word", ""))
+            if tok:
+                ci = clip_of((w["start"] + w["end"]) / 2)
+                if ci >= 0:
+                    spoken.append((tok, ci, w["start"], w["end"], w))
+    spoken.sort(key=lambda x: x[2])
+    if not script_tokens or not spoken:
+        return keep_ranges, segments, {"applied": False}
+    n, m = len(spoken), len(script_tokens)
+    if n * m > 4_000_000:            # 너무 길면 정렬 비용이 커서 건너뜀
+        return keep_ranges, segments, {"applied": False, "reason": "too_long"}
+
+    def match_score(a, b):
+        if a == b:
+            return 2.0
+        if a in b or b in a:
+            return 1.0
+        # 숫자·영문 섞인 토큰은 부분 일치로 본다
+        common = len(set(a) & set(b))
+        return 0.5 if common >= max(2, min(len(a), len(b)) - 1) else -1.0
+
+    SKIP_SPOKEN = -0.35   # NG 테이크 단어 건너뛰기 (싸게)
+    SKIP_SCRIPT = -1.6    # 대본 단어 빠뜨리기 (비싸게)
+    # dp[i][j]: spoken[:i] 와 script[:j] 정렬 최고 점수
+    prev = [SKIP_SCRIPT * j for j in range(m + 1)]
+    back = []             # 행마다 선택 기록 (0=대각,1=spoken건너뜀,2=script건너뜀)
+    for i in range(1, n + 1):
+        cur = [SKIP_SPOKEN * i] + [0.0] * m
+        row = bytearray(m + 1)
+        a = spoken[i - 1][0]
+        for j in range(1, m + 1):
+            # 같은 문장을 여러 번 찍었으면 뒤 테이크를 선호한다
+            # (사용자 손편집본 비교: 앞 테이크가 아니라 뒤의 깨끗한 테이크를 고름)
+            diag = prev[j - 1] + match_score(a, script_tokens[j - 1]) + i * 0.0005
+            skip_s = prev[j] + SKIP_SPOKEN
+            skip_t = cur[j - 1] + SKIP_SCRIPT
+            if diag >= skip_s and diag >= skip_t:
+                cur[j] = diag; row[j] = 0
+            elif skip_s >= skip_t:
+                cur[j] = skip_s; row[j] = 1
+            else:
+                cur[j] = skip_t; row[j] = 2
+        back.append(row)
+        prev = cur
+    # 역추적: 대본과 짝지어진 spoken 단어 표시
+    aligned = [False] * n
+    aligned_word = [""] * n   # 짝지어진 대본 단어 (자막 글자는 대본대로, 시간은 실제 발화)
+    aligned_idx = [-1] * n
+    i, j = n, m
+    matched = 0
+    while i > 0 and j > 0:
+        choice = back[i - 1][j]
+        if choice == 0:
+            if match_score(spoken[i - 1][0], script_tokens[j - 1]) > 0:
+                aligned[i - 1] = True
+                aligned_word[i - 1] = script_original[j - 1]
+                aligned_idx[i - 1] = j - 1
+                matched += 1
+            i -= 1; j -= 1
+        elif choice == 1:
+            i -= 1
+        else:
+            j -= 1
+    coverage = matched / max(m, 1)
+    if coverage < 0.35:
+        return keep_ranges, segments, {"applied": False, "coverage": coverage,
+            "spoken": n, "script_tokens": m, "matched": matched,
+            "clips_before": len(keep_ranges)}
+    # 클립별로 정렬된 단어 구간만 남긴다
+    clip_span: dict[int, list[float]] = {}
+    clip_words: dict[int, list[dict]] = {}
+    # 다시 시작하며 겹친 조각의 시간 구간 (클립번호 -> [(조각 시작, 조각 끝,
+    # 다음 정렬 단어 시작, 직전 단어 끝)]). 자막에서만 빼면 소리가 클립에
+    # 남으므로, 아래에서 클립 구간에서도 이 조각만 도려낸다.
+    frag_spans: dict[int, list[tuple]] = {}
+    # 남긴 클립 안의 말은 전부 자막에 넣는다 (정렬 안 된 '안·열·한' 같은
+    # 단어를 빼면 자막이 비고 싱크가 틀어진다). 정렬된 단어는 대본 글자로 교체.
+    kept_ci = {ci for (tok, ci, ws, we, w), ok in zip(spoken, aligned) if ok}
+    # 다시 시작하며 겹친 조각(예: "주가" 뒤 "주가가", "반" 뒤 "반토막")을 찾는다.
+    # 자막에서 빼는 것만으로는 부족하다: 클립 구간이 정렬 단어 기준이라
+    # 조각이 첫 정렬 단어 앞 0.6초 안에 있으면 소리가 그대로 남는다.
+    # 그래서 같은 클립 안 조각은 구간을 기록해 아래에서 소리도 도려낸다.
+    # 조각이 연달아 붙은 경우("주 주가 주가가")도 같은 패턴이라, 다음 정렬
+    # 단어와 겹치는 정렬 안 된 앞 단어까지 조각에 포함한다.
+    frag_idx: set[int] = set()
+    for idx, ((tok, ci, ws, we, w), ok) in enumerate(zip(spoken, aligned)):
+        if ok or idx + 1 >= n or not aligned[idx + 1]:
+            continue
+        ntok, nci, nws = spoken[idx + 1][0], spoken[idx + 1][1], spoken[idx + 1][2]
+        if not (tok in ntok or ntok in tok):
+            continue
+        frag_idx.add(idx)
+        if ci not in kept_ci or nci != ci:
+            continue
+        start, j = ws, idx - 1
+        while (j >= 0 and not aligned[j] and spoken[j][1] == ci
+               and (spoken[j][0] in ntok or ntok in spoken[j][0])):
+            frag_idx.add(j)
+            start, j = spoken[j][2], j - 1
+        prev_end = spoken[j][3] if j >= 0 and spoken[j][1] == ci else None
+        frag_spans.setdefault(ci, []).append((start, we, nws, prev_end))
+    prev_aligned = -1
+    unaligned_since: list[int] = []   # 직전 정렬 단어 뒤, 정렬 안 된 단어들의 클립번호
+    for idx, ((tok, ci, ws, we, w), ok) in enumerate(zip(spoken, aligned)):
+        if ok and ci in kept_ci:
+            # 대본에 있는데 자막에서 빠진 단어를 앞 단어 뒤에 채워 넣는다.
+            # 단, 연속 4개 이상 빠졌으면 건너뛴 문장·정렬 점프로 보고 채우지 않는다
+            # (말하지 않은 문장이 통째로 유령 자막이 되고 한 조각이 30자를 넘었다).
+            # 같은 클립 안에 정렬 안 된 단어가 그 자리에 이미 있으면(인식 변형
+            # '자근'·'PIM을' 등) 그만큼은 이미 자막에 있는 것으로 보고 중복 삽입하지 않는다.
+            missing = list(range(prev_aligned + 1, aligned_idx[idx]))
+            if 0 < len(missing) <= 3:
+                already = sum(1 for uci in unaligned_since if uci == ci)
+                for miss in missing[already:]:
+                    clip_words.setdefault(ci, []).append(
+                        {"word": script_original[miss], "start": ws, "end": ws})
+        if ok:
+            prev_aligned = aligned_idx[idx]
+            unaligned_since = []
+        else:
+            unaligned_since.append(ci)
+        if ci in kept_ci and idx not in frag_idx:
+            clip_words.setdefault(ci, []).append(
+                {"word": (aligned_word[idx] or w["word"]) if ok else w["word"],
+                 "start": ws, "end": we, "aligned": bool(ok)})
+        if not ok:
+            continue
+        span = clip_span.setdefault(ci, [ws, we])
+        span[0] = min(span[0], ws); span[1] = max(span[1], we)
+    new_ranges = []
+    new_segments = []
+    new_ci = []
+    cursor_us = 0
+    for ci, (ks, ke, _s, _e) in enumerate(keep_ranges):
+        if ci not in clip_span:
+            continue
+        a, b = clip_span[ci]
+        # 클립 앞뒤에 긴 NG·잡담·쉼(0.6초 초과)이 붙어 있으면 그 부분만 잘라낸다.
+        # (이어 붙이기 기준 0.75초보다 낮게 잡아야 0.63~0.73초 쉼이 사각지대로 남지 않는다)
+        ns = ks if a - ks <= 0.6 else max(ks, a - 0.15)
+        ne = ke if ke - b <= 0.6 else min(ke, b + 0.15)
+        if ne - ns < 0.05:
+            continue
+        # 겹친 조각(restart_frag) 구간만 클립에서 도려낸다. 그 외 중간
+        # NG는 건드리지 않는다(넓게 자르면 이어진 OK 클립이 깨진다).
+        # 자르는 위치는 이웃 단어와의 중간점, 단 앞/뒤 여유(head/tail_trim,
+        # 음수=여유)보다 더 남기지는 않고 이웃 단어를 씹지도 않는다.
+        pieces = [(ns, ne)]
+        for fws, fwe, nws, prev_end in frag_spans.get(ci, []):
+            cut = []
+            for ps, pe in pieces:
+                if fwe <= ps or fws >= pe:
+                    cut.append((ps, pe)); continue
+                if prev_end is not None:
+                    left_end = max(prev_end, min((prev_end + fws) / 2,
+                                                 prev_end - tail_trim))
+                    if left_end - ps >= 0.05:
+                        cut.append((ps, min(left_end, pe)))
+                right_start = min(nws, max((fwe + nws) / 2, nws + head_trim))
+                if pe - right_start >= 0.05:
+                    cut.append((max(right_start, ps), pe))
+            pieces = cut
+        for ns, ne in pieces:
+            seg_words = [w for w in clip_words.get(ci, [])
+                         if ns - 0.01 <= w["start"] and w["end"] <= ne + 0.01]
+            if ci in frag_spans and not seg_words:
+                continue    # 조각만 있던 빈 조각 클립은 만들지 않는다
+            dur_us = sec_to_us(ne - ns)
+            new_ranges.append((ns, ne, cursor_us, cursor_us + dur_us))
+            cursor_us += dur_us
+            seg = {"words": seg_words, "start": ns, "end": ne,
+                   "text": " ".join(w["word"] for w in seg_words)}
+            new_segments.append(seg)
+            new_ci.append(ci)
+    if not new_ranges:
+        return keep_ranges, segments, {"applied": False, "coverage": coverage}
+    # 원본에서 가까운 클립끼리는 하나로 이어 붙인다 (잘게 쪼개진 클립 방지,
+    # 자막도 클립 경계에 덜 끊겨 싱크가 안정된다). 사이 쉼 0.75초 이하만.
+    # 단, 사이에 잘라낸 NG·잡담 단어가 있으면 이어 붙이지 않는다.
+    # 붙이면 잘라낸 구간이 통째로 다시 포함돼 자막에 없는 NG 소리가 남는다.
+    ng_spans = [(ws, we) for (tok, ci, ws, we, w), ok in zip(spoken, aligned) if not ok]
+    merged_ranges, merged_segments = [], []
+    last_ci = -10
+    for (ks, ke, _s, _e), seg, ci in zip(new_ranges, new_segments, new_ci):
+        gap_has_ng = merged_ranges and any(
+            ws < ks - 0.01 and we > merged_ranges[-1][1] + 0.01
+            for ws, we in ng_spans)
+        if (merged_ranges and ci == last_ci + 1 and not gap_has_ng
+                and ks - merged_ranges[-1][1] <= 0.75):
+            pks, _pke, _ps, _pe = merged_ranges[-1]
+            merged_ranges[-1] = (pks, ke, 0, 0)
+            mseg = merged_segments[-1]
+            mseg["words"] = mseg["words"] + seg["words"]
+            mseg["end"] = ke
+            mseg["text"] = " ".join(w["word"] for w in mseg["words"])
+        else:
+            merged_ranges.append((ks, ke, 0, 0))
+            merged_segments.append(seg)
+        last_ci = ci
+    # 긴 클립 안에 쉼(마 뜨는 구간)이 있으면 그 자리에서 나눠 쉼을 뺀다.
+    # 기준 0.6초: 이어 붙이기가 0.75초 이하 간격을 붙이므로, 나누기 기준이
+    # 그보다 높으면(예전 0.8초) 붙인 쉼 0.63~0.73초가 그대로 남는 사각지대가 생긴다.
+    # 나눈 뒤에는 다시 이어 붙이는 단계가 없어 쉼이 되돌아오지 않는다.
+    split_ranges, split_segments = [], []
+    for (ks, ke, _s, _e), seg in zip(merged_ranges, merged_segments):
+        ws = sorted(seg.get("words") or [], key=lambda w: w["start"])
+        cuts = [(ks, ke, ws)]
+        if ws:
+            parts, cur_ws, cur_start = [], [ws[0]], ks
+            for prev_w, w in zip(ws, ws[1:]):
+                if w["start"] - prev_w["end"] > 0.6:
+                    parts.append((cur_start, prev_w["end"] + 0.1, cur_ws))
+                    cur_start, cur_ws = max(ks, w["start"] - 0.1), []
+                cur_ws.append(w)
+            parts.append((cur_start, ke, cur_ws))
+            cuts = parts
+        for ns, ne, pws in cuts:
+            if ne - ns < 0.05:
+                continue
+            split_ranges.append((ns, ne, 0, 0))
+            split_segments.append({"words": pws, "start": ns, "end": ne,
+                "text": " ".join(w["word"] for w in pws)})
+    merged_ranges, merged_segments = split_ranges, split_segments
+    cursor = 0
+    final_ranges = []
+    for ks, ke, _s, _e in merged_ranges:
+        # draft 영상 클립은 프레임 스냅된 길이로 쌓인다. 자막 타임라인도
+        # 같은 스냅 기준으로 계산해야 뒤로 갈수록 밀리지 않는다.
+        ks, ke = snap_to_frame(ks), snap_to_frame(ke)
+        dur = sec_to_us(ke) - sec_to_us(ks)
+        final_ranges.append((ks, ke, cursor, cursor + dur)); cursor += dur
+    return final_ranges, merged_segments, {
+        "applied": True, "coverage": coverage,
+        "kept_clips": len(final_ranges),
+        "dropped_clips": len(keep_ranges) - len(set(new_ci)),
+        "restart_frags": sum(len(v) for v in frag_spans.values()),
+        "spoken": n, "script_tokens": m, "matched": matched,
+        "clips_before": len(keep_ranges),
+    }
+
+
+def dedupe_takes_no_script(keep_ranges, segments):
+    """대본이 없을 때: 뒤에서 같은 말을 다시 한 클립이 있으면 앞 테이크를 버린다.
+    (마지막 테이크만 남기기 — 같은 문장을 여러 번 찍은 경우)"""
+    import bisect, difflib
+    starts = [ks for ks, _ke, _s, _e in keep_ranges]
+    clip_text = [""] * len(keep_ranges)
+    for seg in segments:
+        ws = seg.get("words") or []
+        if not ws:
+            continue
+        t = (ws[0]["start"] + ws[-1]["end"]) / 2
+        i = bisect.bisect_right(starts, t) - 1
+        if 0 <= i < len(keep_ranges):
+            clip_text[i] = (clip_text[i] + " " + seg.get("text", "")).strip()
+    norm = [re.sub(r"[^0-9A-Za-z가-힣]", "", t) for t in clip_text]
+    drop = set()
+    for i, a in enumerate(norm):
+        if len(a) < 6:
+            continue
+        for j in range(i + 1, min(len(norm), i + 25)):
+            b = norm[j]
+            if len(b) < 6:
+                continue
+            if a == b or b.startswith(a) or difflib.SequenceMatcher(None, a, b).ratio() >= 0.85:
+                drop.add(i)
+                break
+    if not drop:
+        return keep_ranges, segments, {"applied": False}
+    new_ranges, cursor = [], 0
+    kept_src = []
+    for i, (ks, ke, _s, _e) in enumerate(keep_ranges):
+        if i in drop:
+            continue
+        dur = sec_to_us(ke - ks)
+        new_ranges.append((ks, ke, cursor, cursor + dur)); cursor += dur
+        kept_src.append((ks, ke))
+    new_segments = []
+    for seg in segments:
+        ws = seg.get("words") or []
+        if not ws:
+            continue
+        t = (ws[0]["start"] + ws[-1]["end"]) / 2
+        if any(ks - 0.05 <= t <= ke + 0.05 for ks, ke in kept_src):
+            new_segments.append(seg)
+    return new_ranges, new_segments, {"applied": True,
+        "kept_clips": len(new_ranges), "dropped_clips": len(drop)}
+
+
 def subtitle_chunks_for_timeline(segments: list[dict],
                                  keep_ranges: list[tuple[float, float, int, int]],
                                  max_chars: int = MAX_SUBTITLE_CHARS,
@@ -2380,25 +2912,11 @@ def subtitle_chunks_for_timeline(segments: list[dict],
             first_start = min(first_spoken,
                               max(clip_start, clip_end - n_g * MIN_SHOW_US))
             first_start = max(snap_us_to_frame(first_start), clip_start)
+        # 조각 경계는 실제 발화 시작 시각 그대로 (최소 표시시간으로 밀면 싱크가 틀어진다)
         bounds = [first_start]
-        for i, g in enumerate(groups[1:], start=1):
-            lo = bounds[-1] + MIN_SHOW_US
-            hi = clip_end - (n_g - i) * MIN_SHOW_US
-            b = g[0].get("tl_start", lo)
-            if lo <= hi:
-                b = min(max(b, lo), hi)
-            else:                       # 자리가 빠듯하면 최소 2프레임만 확보
-                b = min(max(b, bounds[-1] + MIN_DUR_US), clip_end)
-            # ★ 길게 끄는 말("올랐는데~~~")이 잘리지 않게:
-            #   앞 조각은 자기 마지막 말이 끝나기 전에는 절대 안 끊는다.
-            #   (Whisper는 길게 끈 말의 끝과 다음 말의 시작을 겹쳐서 주는 일이 잦다)
-            prev_end = max((w.get("tl_end", 0) for w in groups[i - 1]), default=0)
-            if prev_end:
-                room = clip_end - (n_g - i) * MIN_DUR_US
-                b = min(max(b, prev_end), max(room, bounds[-1] + MIN_DUR_US))
-            # 영상 클립과 같은 프레임 격자에 올린다 (한 프레임도 어긋나지 않게)
-            b = snap_us_to_frame(b)
-            b = min(max(b, bounds[-1] + FRAME_US), clip_end)
+        for g in groups[1:]:
+            b = snap_us_to_frame(g[0].get("tl_start", bounds[-1] + FRAME_US))
+            b = min(max(b, bounds[-1] + FRAME_US), clip_end - FRAME_US)
             bounds.append(b)
         bounds.append(clip_end)
 
@@ -3737,6 +4255,67 @@ def build_broll_overlays(sections: list[dict], times: list[tuple[int, int] | Non
     return materials, tracks, logs
 
 
+def _copy_material_into(mat_dir: Path, path_str: str, cache: dict) -> str:
+    """자료 파일을 그 draft(프로젝트) 폴더 안 materials에 복사하고 복사본 경로를 돌려준다.
+
+    공용 materials 폴더를 가리키면 다음 영상을 만들 때 그 폴더가 바뀌어
+    먼저 만든 영상의 자료가 사라지거나 다른 자료로 바뀐다. 영상마다 자기
+    서랍을 따로 갖게 하는 것이 자료 보존의 핵심이라, 자료를 넣는 모든
+    경로(컷편집·순서 배치·편집 끝난 프로젝트에 자료 넣기)가 이걸 쓴다.
+    """
+    if not path_str:
+        return path_str
+    if path_str in cache:
+        return cache[path_str]
+    src = Path(path_str)
+    if not src.exists() or not src.is_file():
+        return path_str
+    if src.parent == mat_dir:
+        out = str(src).replace("\\", "/")
+        cache[path_str] = out
+        return out
+    mat_dir.mkdir(parents=True, exist_ok=True)
+    dest = mat_dir / src.name
+    n = 1
+    # 이름·크기만 같고 내용이 다른 자료를 같은 파일로 착각하면 안 된다
+    while dest.exists() and dest.resolve() != src.resolve() and (
+            dest.stat().st_size != src.stat().st_size
+            or file_hash_full(dest) != file_hash_full(src)):
+        dest = mat_dir / f"{src.stem}_{n}{src.suffix}"; n += 1
+    if not dest.exists():
+        shutil.copy2(src, dest)
+    out = str(dest).replace("\\", "/")
+    cache[path_str] = out
+    return out
+
+
+def _copy_materials_into(mat_dir: Path, materials: list) -> None:
+    """material dict들의 파일 경로를 mat_dir 안 복사본으로 바꾼다 (제자리 수정)."""
+    cache: dict[str, str] = {}
+    for m in materials:
+        for k in ("path", "media_path", "material_url"):
+            if m.get(k):
+                m[k] = _copy_material_into(mat_dir, m[k], cache)
+
+
+def _rewrite_material_paths(text: str, src_dir, dst_dir) -> str:
+    """draft JSON 글자 안의 '<src_dir>/materials' 경로를 '<dst_dir>/materials'로 바꾼다.
+
+    저장된 경로는 슬래시 표기인데 윈도우 Path 문자열은 역슬래시 표기라,
+    양쪽을 슬래시로 통일해서 바꿔야 한다. 역슬래시 표기와 JSON 이스케이프
+    표기로 적힌 경우도 함께 바꾼다.
+    """
+    src_fwd = str(src_dir).replace("\\", "/").rstrip("/") + "/materials"
+    dst_fwd = str(dst_dir).replace("\\", "/").rstrip("/") + "/materials"
+    text = text.replace(src_fwd, dst_fwd)
+    src_back = src_fwd.replace("/", "\\")
+    dst_back = dst_fwd.replace("/", "\\")
+    text = text.replace(src_back.replace("\\", "\\\\"),
+                        dst_back.replace("\\", "\\\\"))
+    text = text.replace(src_back, dst_back)
+    return text
+
+
 def _finalize_draft(output_dir: Path, draft_name: str, ratio: str, canvas: dict,
                     videos_materials: list, text_materials: list, tracks: list,
                     final_duration: int, source_paths: list[Path],
@@ -3852,9 +4431,7 @@ def _finalize_draft(output_dir: Path, draft_name: str, ratio: str, canvas: dict,
         "tm_draft_removed": 0, "tm_duration": final_duration}
 
     draft_dir = output_dir / draft_name
-    if draft_dir.exists():
-        shutil.rmtree(draft_dir)
-    draft_dir.mkdir(parents=True)
+    draft_dir.mkdir(parents=True, exist_ok=True)   # materials 복사본 보존
 
     def write(name, data):
         (draft_dir / name).write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -3908,9 +4485,16 @@ def build_draft(
     broll_summary: list[dict] | None = None,
     subtitle_y: float | None = None,
     main_gain_db: float = 0.0,
+    split_audio: bool = False,
+    subtitle_override: list[dict] | None = None,
+    broll_cache: dict | None = None,
+    broll_script_text: str | None = None,
 ) -> Path:
     """
     main_gain_db: 컷편집 영상 클립 소리 키우기 (dB). 캡컷 볼륨 값 = 10^(dB/20).
+    split_audio: True면 메인 영상 소리를 끄고, 뽑아낸 오디오를 별도 오디오 트랙에
+                 같은 컷으로 넣는다 (캡컷 '오디오 분리'와 같은 결과).
+    subtitle_override: 자막 미리보기에서 수정한 자막 목록. 있으면 그대로 쓴다.
     keep_override: 처리 중에 확정한 컷 클립(같은 말 반복 자르기까지 반영). 있으면 그대로 쓴다.
     broll_sections: 대본 [ ] 괄호마다 {"span": (a, b), "no": 칸 번호,
                      "items": [{"no", "start", "keyword", "place", "files"}]}
@@ -3992,7 +4576,7 @@ def build_draft(
             "type": "video",
             "uniform_scale": {"on": True, "value": 1.0},
             "visible": True,
-            "volume": main_vol,
+            "volume": 0.0 if split_audio else main_vol,
             "hdr_settings": None,
             "intensifies_audio": False,
             "loop": False,
@@ -4038,7 +4622,9 @@ def build_draft(
     text_materials = []
     text_segments = []
     sub_chunks = []
-    if subtitles:
+    if subtitle_override is not None:
+        sub_chunks = subtitle_override
+    elif subtitles:
         sub_chunks = subtitle_chunks_for_timeline(subtitles, keep_ranges, max_sub_chars, script_text)
 
     # ── 대본 [ ] 구간 자료: 그 구간 자막이 나오는 동안 영상 위에 겹쳐 넣기 ──
@@ -4052,20 +4638,30 @@ def build_draft(
             if broll_summary is not None:
                 broll_summary.append({"warn": True, "msg": "⚠ 자막이 없어서 [ ] 자료를 하나도 넣지 못했습니다 — 자막 생성을 켜고 다시 실행하세요"})
         else:
-            times = locate_script_spans(script_text, [tuple(s["span"]) for s in broll_sections],
-                                        sub_chunks)
-            _nf = sum(1 for t in times if t)
-            if broll_log is not None and len(broll_sections) >= 3 and _nf * 2 < len(broll_sections):
-                broll_log.append(f"⚠ 대본과 자막이 많이 달라요 — 자료 넣을 문장 {len(broll_sections)}개 중 {_nf}개만 찾음 (대본이 이 영상 것인지 확인)")
-            times = expand_to_clips(times, keep_ranges)
-            # 괄호 안 두 번째 번호부터: 그 번호가 나오는 자막 시각
-            item_starts: list[list[int | None]] = []
-            for sec, tm in zip(broll_sections, times):
-                its = sec.get("items") or []
-                later = [(it["start"], sec["span"][1]) for it in its[1:]]
-                found = locate_script_spans(script_text, later, sub_chunks, precise_start=True) \
-                    if later and tm else []
-                item_starts.append([tm[0] if tm else None] + [x[0] if x else None for x in found])
+            if broll_cache is not None and "times" in broll_cache:
+                # 자막 수정 재생성: 자료 자리를 처음 계산 그대로 쓴다
+                times = broll_cache["times"]
+                item_starts = broll_cache["item_starts"]
+            else:
+                times = locate_script_spans(
+                    broll_script_text if broll_script_text is not None else script_text,
+                    [tuple(s["span"]) for s in broll_sections], sub_chunks)
+                _nf = sum(1 for t in times if t)
+                if broll_log is not None and len(broll_sections) >= 3 and _nf * 2 < len(broll_sections):
+                    broll_log.append(f"⚠ 대본과 자막이 많이 달라요 — 자료 넣을 문장 {len(broll_sections)}개 중 {_nf}개만 찾음 (대본이 이 영상 것인지 확인)")
+                times = expand_to_clips(times, keep_ranges)
+                # 괄호 안 두 번째 번호부터: 그 번호가 나오는 자막 시각
+                item_starts = []
+                for sec, tm in zip(broll_sections, times):
+                    its = sec.get("items") or []
+                    later = [(it["start"], sec["span"][1]) for it in its[1:]]
+                    found = locate_script_spans(script_text, later, sub_chunks,
+                                                precise_start=True) if later and tm else []
+                    item_starts.append([tm[0] if tm else None]
+                                       + [x[0] if x else None for x in found])
+                if broll_cache is not None:
+                    broll_cache["times"] = times
+                    broll_cache["item_starts"] = item_starts
             b_mats, broll_tracks, b_logs = build_broll_overlays(
                 broll_sections, times, canvas, final_duration, cutouts, item_starts, broll_summary)
             extra_materials.extend(m for m in b_mats if m.get("type") != "video_effect")
@@ -4085,7 +4681,7 @@ def build_draft(
                                    key=lambda sg: sg["target_timerange"]["start"]),
         effect_dur_sec, draft_name)
 
-    if subtitles:
+    if sub_chunks:
         for idx, chunk in enumerate(sub_chunks):
             text_mat_id = str(uuid.uuid4()).upper()
             text_seg_id = str(uuid.uuid4()).upper()
@@ -4115,6 +4711,70 @@ def build_draft(
                 str(uuid.uuid4()).upper(), mat_id, 0, final_duration, style, anim_id)],
         })
 
+    # ── 오디오 분리: 뽑아낸 소리를 별도 오디오 트랙에 같은 컷으로 ──
+    audio_materials = []
+    audio_track = None
+    audio_path = None
+    if split_audio:
+        audio_path = extract_audio_file(
+            video_path, output_dir / f"{draft_name}_오디오.m4a")
+        if not audio_path:
+            # 추출 실패인데 영상까지 무음으로 두면 소리가 통째로 사라진다 → 되돌린다
+            for seg in segments[:len(keep_ranges)]:
+                seg["volume"] = main_vol
+            if broll_log is not None:
+                broll_log.append("⚠ 오디오 분리에 실패해서 영상 소리를 그대로 뒀어요 (분리 안 됨)")
+        if audio_path:
+            a_mat_id = str(uuid.uuid4()).upper()
+            a_path_str = str(audio_path).replace("\\", "/")
+            audio_materials.append({
+                "id": a_mat_id, "type": "music", "path": a_path_str,
+                "duration": total_us, "name": audio_path.name,
+                "category_id": "", "category_name": "local",
+                "source_platform": 0, "local_material_id": a_mat_id,
+                "music_id": "", "resource_id": "", "check_flag": 1,
+                "effect_id": "", "formula_id": "", "intensifies_path": "",
+                "is_ai_clone_tone": False, "is_ai_clone_tone_post": False,
+                "is_text_edit_overdub": False, "is_ugc": False,
+                "local_id": "", "mock_id": "", "request_id": "",
+                "source_from": "", "source_platform_name": "",
+                "team_id": "", "text_id": "", "tone_category_id": "",
+                "tone_category_name": "", "tone_effect_id": "",
+                "tone_effect_name": "", "tone_platform": "",
+                "tone_second_category_id": "", "tone_second_category_name": "",
+                "tone_speaker": "", "tone_type": "", "video_id": "",
+                "wave_points": [],
+            })
+            a_segs = []
+            cursor = 0
+            for ks, ke, _tl_s, _tl_e in keep_ranges:
+                src_start = sec_to_us(snap_to_frame(ks))
+                dur = sec_to_us(snap_to_frame(ke)) - src_start
+                a_segs.append({
+                    "id": str(uuid.uuid4()).upper(), "material_id": a_mat_id,
+                    "source_timerange": {"start": src_start, "duration": dur},
+                    "target_timerange": {"start": cursor, "duration": dur},
+                    "type": "audio", "volume": main_vol,
+                    "last_nonzero_volume": main_vol, "speed": 1.0,
+                    "cartoon": False, "enable_adjust": True,
+                    "enable_color_correct_adjust": False,
+                    "enable_color_curves": True, "enable_lut": True,
+                    "enable_smart_color_adjust": False,
+                    "extra_material_refs": [], "is_placeholder": False,
+                    "is_tone_modify": False, "render_index": 0,
+                    "reverse": False, "template_id": "",
+                    "template_scene": "default", "track_attribute": 0,
+                    "track_render_index": 0, "visible": True,
+                    "clip": None, "hdr_settings": None,
+                    "intensifies_audio": False, "loop": False,
+                    "uniform_scale": {"on": True, "value": 1.0},
+                })
+                cursor += dur
+            audio_track = {"attribute": 0, "flag": 0,
+                           "id": str(uuid.uuid4()).upper(),
+                           "is_default_name": True, "name": "분리된 오디오",
+                           "segments": a_segs, "type": "audio"}
+
     # ── tracks 구성 ──────────────────────────────────────
     tracks = [
         {"attribute": 0, "flag": 0, "id": track_id,
@@ -4131,6 +4791,8 @@ def build_draft(
             "is_default_name": True, "name": "", "segments": text_segments, "type": "text"
         })
     tracks.extend(overlay_tracks)
+    if audio_track:
+        tracks.append(audio_track)
 
     # ── platform ─────────────────────────────────────────
     platform = {
@@ -4138,6 +4800,17 @@ def build_draft(
         "app_id": 359289, "app_version": "8.7.0", "app_source": "cc",
         "device_id": "", "hard_disk_id": "", "mac_address": ""
     }
+
+    # 자료 파일을 draft 폴더 안에 복사해 둔다 — 다음 영상을 만들 때
+    # 공용 materials 폴더가 바뀌어도 이 draft 자료가 날아가지 않게.
+    _mat_dir = output_dir / draft_name / "materials"
+    _copied: dict[str, str] = {}
+    _copy_materials_into(_mat_dir, extra_materials)
+    for _m in audio_materials:
+        if _m.get("path"):
+            _m["path"] = _copy_material_into(_mat_dir, _m["path"], _copied)
+    broll_files = [Path(_copy_material_into(_mat_dir, str(f).replace("\\", "/"), _copied))
+                   for f in broll_files]
 
     # ── draft_content.json ───────────────────────────────
     draft_content = {
@@ -4207,7 +4880,7 @@ def build_draft(
                                     "path": "", "time_range": None}
             }] + extra_materials,
             "texts": text_materials,
-            "tail_leaders": [], "audios": [], "images": [],
+            "tail_leaders": [], "audios": audio_materials, "images": [],
             "effects": [], "stickers": [], "canvases": [], "transitions": [],
             "audio_effects": [], "audio_fades": [], "beats": [],
             "material_animations": anim_materials, "placeholders": [], "placeholder_infos": [],
@@ -4291,8 +4964,10 @@ def build_draft(
         "draft_is_from_deeplink": "false", "draft_is_invisible": False,
         "draft_is_pippit_draft": False, "draft_is_web_article_video": False,
         "draft_materials": [
-            {"type": 0, "value": [video_str] + [str(f).replace("\\", "/")
-                                                for f in (append_files or []) + broll_files]},
+            # 자료 경로는 원본(공용 폴더)이 아니라 이 draft 안 복사본을 적는다
+            {"type": 0, "value": [video_str]
+             + list(dict.fromkeys(m["path"] for m in extra_materials if m.get("path")))
+             + [m["path"] for m in audio_materials if m.get("path")]},
             {"type": 1, "value": []}, {"type": 2, "value": []},
             {"type": 3, "value": []}, {"type": 6, "value": []},
             {"type": 7, "value": []}, {"type": 8, "value": []}
@@ -4311,10 +4986,18 @@ def build_draft(
     }
 
     # ── 폴더 저장 ─────────────────────────────────────────
+    # 위에서 draft 폴더 안 materials에 복사해 둔 자료는 지우면 안 된다
+    # (폴더를 통째로 지우면 draft가 없는 자료 경로를 가리키게 된다).
     draft_dir = output_dir / draft_name
+    _mat_keep = None
+    if (draft_dir / "materials").is_dir():
+        _mat_keep = output_dir / f".{draft_name}.materials_keep_{uuid.uuid4().hex[:8]}"
+        shutil.move(str(draft_dir / "materials"), str(_mat_keep))
     if draft_dir.exists():
         shutil.rmtree(draft_dir)
     draft_dir.mkdir(parents=True)
+    if _mat_keep is not None:
+        shutil.move(str(_mat_keep), str(draft_dir / "materials"))
 
     def write(name, data):
         (draft_dir / name).write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -4439,9 +5122,13 @@ def build_sequence_draft(
                 str(uuid.uuid4()).upper(), mat_id, 0, final_duration, style, anim_id)],
         })
 
+    # 순서 배치 자료도 이 draft 폴더 안에 복사한다 — 공용 폴더를 가리키면
+    # 다음 영상을 만들 때 먼저 만든 순서 배치 영상의 자료가 바뀐다.
+    _copy_materials_into(output_dir / draft_name / "materials", videos_materials)
     draft_dir = _finalize_draft(output_dir, draft_name, ratio, canvas,
                                 videos_materials, text_materials, tracks, final_duration,
-                                ordered, timeline_id, project_id, draft_id, ts,
+                                [Path(m["path"]) for m in videos_materials],
+                                timeline_id, project_id, draft_id, ts,
                                 anim_materials)
     return draft_dir, placed
 
@@ -4472,6 +5159,8 @@ async def process_video(
     sub_y: float | None = None,  # 자막 위치 (draft 값, 예: -0.1941). 없으면 화면 비율 기본값
     gain_db: float = 17.0,       # 소리를 이만큼 키운 뒤 컷편집 (사용자 지정 2026-12: 17dB). 0이면 그대로
     ng_restart: bool = True,     # 한 클립 안에서 말을 다시 시작한 앞부분(엔지) 지우기
+    split_audio: bool = False,   # 영상 소리를 별도 오디오 트랙으로 분리
+    script_takes: bool = True,   # 대본 기준으로 NG 테이크 정리 (같은 문장 반복 제거)
 ):
     # POST body(JSON)로 대본 + 이어붙일 파일 목록을 받는다:
     #   {"script": "...", "append_files": ["C:/a.mp4", "C:/b.jpg"], "image_dur": 3.0}
@@ -4532,6 +5221,13 @@ async def process_video(
     sub_chars = resolve_sub_chars(max_sub_chars, ratio)
 
     async def event_stream() -> AsyncGenerator[str, None]:
+        if _job_running["on"]:
+            yield f"data: {json.dumps({'step': 'error', 'msg': '이미 처리 중이에요. 끝나거나 취소한 뒤 다시 눌러주세요.'})}\n\n"
+            return
+        _job_running["on"] = True
+        _cancel_event.clear()
+        sub_chunks: list[dict] = []
+        srt_name = ""
         try:
             video = Path(video_path)
             if not video.exists():
@@ -4545,6 +5241,9 @@ async def process_video(
 
             yield f"data: {json.dumps({'step': 'probe', 'msg': '영상 정보 분석 중...'})}\n\n"
             duration = get_video_duration(video)
+            if _cancel_event.is_set():
+                yield f"data: {json.dumps({'step': 'cancelled', 'msg': '취소했어요.'})}\n\n"
+                return
 
             # ── 무음 기준(dB) 자동 선택 ──────────────────────
             # 방 소음 크기가 영상마다 달라서 고정 -40dB로는 무음이 안 잘리는 경우가 많다.
@@ -4575,6 +5274,9 @@ async def process_video(
                 except OSError:
                     pass
             yield f"data: {json.dumps({'step': 'silence_done', 'msg': f'무음 구간 {len(silences)}개 발견', 'silences': silences})}\n\n"
+            if _cancel_event.is_set():
+                yield f"data: {json.dumps({'step': 'cancelled', 'msg': '취소했어요.'})}\n\n"
+                return
 
             keep_ranges = compute_keep_ranges(silences, duration,
                                               head_trim / 1000.0, tail_trim / 1000.0, min_clip)
@@ -4625,6 +5327,8 @@ async def process_video(
                 async with _asr_lock:
                     loop = asyncio.get_event_loop()
                     prog: dict = {"done": 0, "total": len(keep_ranges)}
+                    _current_progress.clear(); _current_progress.update(prog)
+                    prog = _current_progress
                     task = loop.run_in_executor(
                         None, transcribe_all_clips, video, keep_ranges, script_text, prog)
                     last = -1
@@ -4642,6 +5346,9 @@ async def process_video(
                             last = key
                             yield f"data: {json.dumps({'step': 'asr', 'msg': msg})}\n\n"
                     raw_subs = await task
+                if _cancel_event.is_set():
+                    yield f"data: {json.dumps({'step': 'cancelled', 'msg': '취소했어요. (인식하던 클립까지만 마치고 멈췄어요)'})}\n\n"
+                    return
                 yield f"data: {json.dumps({'step': 'asr', 'msg': f'클립별 인식 완료 ({len(raw_subs)}개)'})}\n\n"
                 n_halluc = prog.get("halluc", 0)
                 if n_halluc:
@@ -4695,13 +5402,34 @@ async def process_video(
                 if n_cut:
                     yield f"data: {json.dumps({'step': 'asr', 'msg': f'같은 말이 반복된 자리에서 클립 {n_cut}번 잘랐습니다 → 클립 {len(keep_ranges)}개'})}\n\n"
 
+                if script_takes and not script_text:
+                    keep_ranges, raw_subs, _take_stats = dedupe_takes_no_script(keep_ranges, raw_subs)
+                    if _take_stats.get("applied"):
+                        yield f"data: {json.dumps({'step': 'asr', 'msg': f"대본이 없어 반복 테이크만 정리: 클립 {_take_stats['dropped_clips']}개 버리고 {_take_stats['kept_clips']}개 남김 (대본을 넣으면 더 정확해요)"})}\n\n"
+                    else:
+                        yield f"data: {json.dumps({'step': 'asr', 'msg': '⚠ 대본이 없어 NG 테이크 정리를 못 했어요. 대본을 넣으면 같은 문장 반복을 정리합니다.'})}\n\n"
+                if script_text and script_takes:
+                    keep_ranges, raw_subs, _take_stats = select_script_takes(
+                        keep_ranges, raw_subs, script_text,
+                        head_trim / 1000.0, tail_trim / 1000.0)
+                    try:
+                        (OUTPUT_DIR / "ng_debug.json").write_text(
+                            json.dumps(_take_stats, ensure_ascii=False, indent=2), encoding="utf-8")
+                    except Exception:
+                        pass
+                    if _take_stats.get("applied"):
+                        yield f"data: {json.dumps({'step': 'asr', 'msg': f"대본 기준 NG 테이크 정리: 클립 {_take_stats['clips_before']}개 중 {_take_stats['dropped_clips']}개 버리고 {_take_stats['kept_clips']}개 남김 (대본 일치 {_take_stats['coverage']*100:.0f}%, 인식 {_take_stats['spoken']}단어/대본 {_take_stats['script_tokens']}단어  )"})}\n\n"
+                    else:
+                        yield f"data: {json.dumps({'step': 'asr', 'msg': f"⚠ NG 테이크 정리 건너뜀: 대본 일치 {_take_stats.get('coverage',0)*100:.0f}% (인식 {_take_stats.get('spoken',0)}단어/대본 {_take_stats.get('script_tokens',0)}단어, 클립 {_take_stats.get('clips_before',0)}개  )"})}\n\n"
                 if script_text:
                     yield f"data: {json.dumps({'step': 'asr', 'msg': f'대본 {len(script_text)}자 수신 → 문맥 대조 교정 중...'})}\n\n"
                 else:
                     yield f"data: {json.dumps({'step': 'asr', 'msg': '대본 없음 → Whisper 인식 그대로 사용'})}\n\n"
                 _stats: dict = {}
+                _takes_applied = bool(locals().get("_take_stats", {}).get("applied")) and bool(script_text)
+                _eff_script = "" if _takes_applied else script_text
                 sub_chunks = subtitle_chunks_for_timeline(raw_subs, keep_ranges, sub_chars,
-                                                          script_text, _stats)
+                                                          _eff_script, _stats)
                 if script_text:
                     n_fixed = _stats.get("corrected", 0)
                     yield f"data: {json.dumps({'step': 'asr', 'msg': f'대본 참고 철자 교정 {n_fixed}개 적용'})}\n\n"
@@ -4715,9 +5443,8 @@ async def process_video(
                 yield f"data: {json.dumps({'step': 'asr', 'msg': f'영상 클립 = 자막 길이 일치: {fit}/{n_clips}개'})}\n\n"
 
                 srt_content = make_srt(sub_chunks)
-                srt_path = OUTPUT_DIR / f"{video.stem}.srt"
-                srt_path.write_text(srt_content, encoding="utf-8")
-                srt_name = video.stem + ".srt"
+                srt_name = _unique_file_name(OUTPUT_DIR, f"{video.stem}.srt")
+                (OUTPUT_DIR / srt_name).write_text(srt_content, encoding="utf-8")
                 yield f"data: {json.dumps({'step': 'asr_done', 'msg': f'자막 {subtitle_count}개 생성 완료', 'srt_name': srt_name})}\n\n"
 
             valid_appends = [f for f in append_files if f.exists()]
@@ -4757,6 +5484,7 @@ async def process_video(
                     yield f"data: {json.dumps({'step': 'draft', 'msg': f'⚠ 배경제거 준비 실패: {msg} → 원본 이미지 그대로 넣습니다'})}\n\n"
                 else:
                     cprog: dict = {"done": 0, "total": len(bg_imgs)}
+                    _current_progress.clear(); _current_progress.update(cprog); cprog = _current_progress
                     ctask = loop.run_in_executor(
                         None, build_cutouts, bg_imgs, CUTOUT_DIR, True, stroke_size, cprog)
                     last_c = -1
@@ -4797,6 +5525,7 @@ async def process_video(
                         if not flist:
                             continue
                         cprog: dict = {"done": 0, "total": len(flist)}
+                        _current_progress.clear(); _current_progress.update(cprog); cprog = _current_progress
                         ctask = loop.run_in_executor(
                             None, build_cutouts, flist, CUTOUT_DIR, with_stroke, stroke_size, cprog)
                         last_c = -1
@@ -4815,33 +5544,96 @@ async def process_video(
                         done_msg += f' / 실패 {n_bcut - made}개는 원본 그대로'
                     yield f"data: {json.dumps({'step': 'draft', 'msg': done_msg})}\n\n"
 
+            if _cancel_event.is_set():
+                yield f"data: {json.dumps({'step': 'cancelled', 'msg': '취소했어요.'})}\n\n"
+                return
             if broll_sections:
                 n_f = sum(len(it["files"]) + sum(len(e["files"]) for e in it.get("extras", []))
                           for b in broll_sections for it in b["items"])
                 yield f"data: {json.dumps({'step': 'draft', 'msg': f'대본 [ ] 구간 {len(broll_sections)}곳에 자료 {n_f}개 넣는 중...'})}\n\n"
+            if _cancel_event.is_set():
+                yield f"data: {json.dumps({'step': 'cancelled', 'msg': '취소했어요.'})}\n\n"
+                return
             yield f"data: {json.dumps({'step': 'draft', 'msg': f'CapCut draft 생성 중... ({ratio})'})}\n\n"
-            name = video.stem
+            # 같은 이름 영상을 다시 돌려도 이전 draft를 지우지 않고 (2), (3)… 으로 새로 만든다
+            name = _unique_name(OUTPUT_DIR, video.stem)
+            if name != video.stem:
+                yield f"data: {json.dumps({'step': 'draft', 'msg': f'같은 이름 draft가 있어 이전 것은 그대로 두고 {name}(으)로 새로 만들어요'})}\n\n"
             b_log: list[str] = []
             b_sum: list[dict] = []
+            b_cache: dict = {}
             # keep_override: 같은 말 반복 자르기까지 반영된 클립을 그대로 draft에 쓴다
             # (예전엔 draft에서 무음 기준으로 다시 계산해서, 반복 자른 게 영상에 안 들어갔다)
             draft_dir = build_draft(video, silences, duration, OUTPUT_DIR, name, raw_subs, ratio,
-                                    sub_chars, script_text, valid_appends, image_dur,
+                                    sub_chars, _eff_script if '_eff_script' in locals() else script_text, valid_appends, image_dur,
                                     title_text, date_text, effect_dur, bg_files,
                                     True, stroke_size, 0.6, bool(unify_place),
                                     head_trim / 1000.0, tail_trim / 1000.0, min_clip, drop_set,
                                     cutouts, keep_ranges, broll_sections, b_log, b_sum,
                                     sub_y if (sub_y is not None and -1.0 < sub_y < 1.0) else None,
-                                    main_gain_db=gain_db)
+                                    main_gain_db=gain_db, split_audio=split_audio,
+                                    broll_cache=b_cache, broll_script_text=script_text)
+            # 자막 미리보기에서 수정 후 다시 만들 수 있게 이번 작업 정보를 보관
+            _last_job.clear()
+            _last_job.update({
+                "args": (video, silences, duration, OUTPUT_DIR, name, raw_subs, ratio,
+                         sub_chars, script_text, valid_appends, image_dur,
+                         title_text, date_text, effect_dur, bg_files,
+                         True, stroke_size, 0.6, bool(unify_place),
+                         head_trim / 1000.0, tail_trim / 1000.0, min_clip, drop_set,
+                         cutouts, keep_ranges, broll_sections, [], [],
+                         sub_y if (sub_y is not None and -1.0 < sub_y < 1.0) else None),
+                "gain_db": gain_db, "split_audio": split_audio,
+                "sub_chunks": sub_chunks, "video_stem": name,
+                "broll_cache": b_cache, "srt_name": srt_name,
+            })
             for ln in b_log:
                 yield f"data: {json.dumps({'step': 'draft', 'msg': ln})}\n\n"
 
-            yield f"data: {json.dumps({'step': 'done', 'msg': 'draft 생성 완료!', 'draft_dir': str(draft_dir), 'silence_count': len(silences), 'clip_count': len(keep_ranges), 'subtitle_count': subtitle_count, 'append_count': len(valid_appends), 'broll': b_sum if broll_sections else None})}\n\n"
+            yield f"data: {json.dumps({'step': 'done', 'msg': 'draft 생성 완료!', 'draft_dir': str(draft_dir), 'silence_count': len(silences), 'clip_count': len(keep_ranges), 'subtitle_count': subtitle_count, 'append_count': len(valid_appends), 'broll': b_sum if broll_sections else None, 'subtitles': [{'text': c['text'], 'start': c['start_us'] / 1e6, 'end': c['end_us'] / 1e6} for c in sub_chunks]})}\n\n"
 
         except Exception as e:
             yield f"data: {json.dumps({'step': 'error', 'msg': str(e)})}\n\n"
+        finally:
+            _job_running["on"] = False
 
     return StreamingResponse(event_stream(), media_type="text/event-stream")
+
+
+@app.post("/api/cancel")
+async def cancel_process():
+    """취소 버튼: 단계 사이와 클립 인식 사이에서 멈춘다."""
+    _cancel_event.set()
+    _current_progress["cancel"] = True
+    return JSONResponse({"success": True, "msg": "취소 요청을 보냈어요"})
+
+
+@app.post("/api/rebuild-subtitles")
+async def rebuild_subtitles(request: Request):
+    """자막 미리보기에서 고친 자막으로 draft를 다시 만든다 (시간은 그대로)."""
+    if not _last_job:
+        return JSONResponse({"error": "먼저 draft를 한 번 만들어 주세요"}, status_code=400)
+    if _job_running["on"]:
+        return JSONResponse({"error": "처리 중에는 다시 만들 수 없어요"}, status_code=400)
+    body = await request.json()
+    texts = body.get("texts") or []
+    chunks = _last_job["sub_chunks"]
+    if len(texts) != len(chunks):
+        return JSONResponse({"error": "자막 개수가 달라요. 다시 실행해 주세요"}, status_code=400)
+    edited = [{"text": str(t).strip(), "start_us": c["start_us"], "end_us": c["end_us"]}
+              for t, c in zip(texts, chunks) if str(t).strip()]
+    loop = asyncio.get_event_loop()
+    draft_dir = await loop.run_in_executor(
+        None, lambda: build_draft(
+            *_last_job["args"], main_gain_db=_last_job["gain_db"],
+            split_audio=_last_job["split_audio"], subtitle_override=edited,
+            broll_cache=_last_job.get("broll_cache")))
+    _last_job["sub_chunks"] = edited
+    if _last_job.get("srt_name"):
+        (OUTPUT_DIR / _last_job["srt_name"]).write_text(
+            make_srt(edited), encoding="utf-8")
+    return JSONResponse({"success": True, "draft_dir": str(draft_dir),
+                         "subtitle_count": len(edited)})
 
 
 def _pick_files_windows(multi: bool, title: str, filt: str) -> list[str]:
@@ -5070,7 +5862,12 @@ async def build_sequence(request: Request):
     files = [Path(p) for p in (body.get("files") or []) if p]
     ratio = body.get("ratio") or "9:16"
     image_dur = float(body.get("image_dur") or DEFAULT_IMAGE_DUR_SEC)
-    name = (body.get("name") or "CapCut_Sequence").strip() or "CapCut_Sequence"
+    if _job_running["on"]:
+        return JSONResponse({"error": "다른 작업이 처리 중이에요. 끝나거나 취소한 뒤 다시 눌러주세요."},
+                            status_code=400)
+    name = _sanitize_name((body.get("name") or "CapCut_Sequence").strip())
+    _safe_child(OUTPUT_DIR, name)          # ../ 같은 이름으로 outputs 밖을 건드리지 못하게
+    name = _unique_name(OUTPUT_DIR, name)  # 같은 이름 draft가 있으면 지우지 않고 (2)로
     files = [f for f in files if f.exists()]
     if not files:
         raise HTTPException(400, "선택된 파일이 없습니다.")
@@ -5092,7 +5889,7 @@ async def build_sequence(request: Request):
     except ValueError as e:
         raise HTTPException(400, str(e))
     return JSONResponse({"success": True, "draft_dir": str(draft_dir),
-                         "draft_name": name, "count": len(placed), "order": placed})
+                         "draft_name": draft_dir.name, "count": len(placed), "order": placed})
 
 
 # ══════════════════════════════════════════════════════════
@@ -5249,6 +6046,9 @@ async def capcut_projects():
 @app.post("/api/apply-broll")
 async def apply_broll(request: Request):
     """편집 끝난 캡컷 프로젝트에 대본 [ ] 자료를 넣는다 (캡컷은 꺼 둔 상태로)."""
+    if _job_running["on"]:
+        return JSONResponse({"success": False,
+                             "msg": "다른 작업이 처리 중이에요. 끝나거나 취소한 뒤 다시 눌러주세요."})
     body = json.loads((await request.body()).decode("utf-8") or "{}")
     proj = _project_dir(body.get("project", ""))
     script_text, brackets = parse_broll_script((body.get("script") or "").strip())
@@ -5307,6 +6107,11 @@ async def apply_broll(request: Request):
     summary: list[dict] = []
     mats, tracks, b_logs = build_broll_overlays(sections, times, canvas, int(dc.get("duration", 0)),
                                                 cutouts, item_starts, summary)
+    # 넣는 자료는 이 프로젝트 폴더 안 materials에 복사해 그 경로를 쓴다.
+    # 공용 materials 폴더를 가리키면 다음 영상을 만들 때 이 프로젝트 자료가 바뀐다.
+    # (자료를 어디에·어떻게 놓는지는 그대로고, 파일 보관 위치만 프로젝트 안으로 옮긴다)
+    _copy_materials_into(proj / "materials",
+                         [m for m in mats if m.get("type") != "video_effect"])
     logs.extend(b_logs)
     m = dc.setdefault("materials", {})
     m.setdefault("videos", []).extend(x for x in mats if x.get("type") != "video_effect")
@@ -5371,19 +6176,36 @@ async def copy_to_capcut(draft_name: str):
         "AppData" / "Local" / "CapCut" / "User Data" / "Projects" / "com.lveditor.draft"
     if not capcut_dir.exists():
         raise HTTPException(404, f"CapCut 폴더를 찾을 수 없습니다: {capcut_dir}")
-    src = OUTPUT_DIR / draft_name
+    src = _safe_child(OUTPUT_DIR, draft_name)
     if not src.exists():
         raise HTTPException(404, "draft를 찾을 수 없습니다.")
-    dst = capcut_dir / draft_name
+    dst = _safe_child(capcut_dir, draft_name)
+    backup = ""
     if dst.exists():
+        # 편집해 둔 같은 이름 프로젝트를 그냥 지우지 않는다 — 먼저 outputs/backups에 통째로 백업
+        stamp = time.strftime("%Y%m%d_%H%M%S") + f"_{int(time.time() * 1000) % 1000:03d}"
+        bdir = OUTPUT_DIR / "backups" / "캡컷복사전" / f"{draft_name}_{stamp}"
+        bdir.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copytree(dst, bdir)
+        backup = str(bdir)
         shutil.rmtree(dst)
     shutil.copytree(src, dst)
-    return JSONResponse({"success": True, "dst": str(dst)})
+    # draft 안 materials로 복사해 둔 자료는 경로도 캡컷 프로젝트 안쪽으로 바꿔 둔다
+    # (outputs 쪽을 가리키면 outputs를 정리하거나 다음 영상을 만들 때 자료가 끊긴다)
+    if (dst / "materials").is_dir():
+        for _name in ("draft_content.json", "draft_meta_info.json"):
+            _f = dst / _name
+            if not _f.exists():
+                continue
+            _txt = _f.read_text(encoding="utf-8")
+            _txt = _rewrite_material_paths(_txt, src, dst)
+            _f.write_text(_txt, encoding="utf-8")
+    return JSONResponse({"success": True, "dst": str(dst), "backup": backup})
 
 
 @app.get("/api/download-srt/{srt_name}")
 async def download_srt(srt_name: str):
-    srt_path = OUTPUT_DIR / srt_name
+    srt_path = _safe_child(OUTPUT_DIR, srt_name)
     if not srt_path.exists():
         raise HTTPException(404, "SRT 파일을 찾을 수 없습니다.")
     return FileResponse(srt_path, filename=srt_name, media_type="text/plain")
@@ -5397,7 +6219,7 @@ async def list_outputs():
 
 @app.get("/api/download/{draft_name}")
 async def download_draft(draft_name: str):
-    draft_dir = OUTPUT_DIR / draft_name
+    draft_dir = _safe_child(OUTPUT_DIR, draft_name)
     if not draft_dir.exists():
         raise HTTPException(404, "draft를 찾을 수 없습니다.")
     zip_path = OUTPUT_DIR / f"{draft_name}.zip"
@@ -5445,7 +6267,7 @@ if __name__ == "__main__":
         threading.Thread(target=_open, daemon=True).start()
 
         print("=" * 52)
-        print("  CapCut Agent 실행 중")
+        print("  CapCut Agent 실행 중 (NG 테이크 정리 v31 · 자료 보존 완성)")
         print(f"  브라우저에서 접속: {url}")
         print("  종료: 이 창에서 Ctrl+C")
         print("=" * 52, flush=True)
