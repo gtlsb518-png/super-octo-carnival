@@ -2517,7 +2517,8 @@ def select_script_takes(keep_ranges, segments, script_text, head_trim=0.0, tail_
     반환: (새 keep_ranges, 새 segments, 통계 dict)
     대본과 너무 안 맞으면(다른 영상 대본 등) 원본 그대로 돌려준다.
     """
-    script_original = [w for w in script_text.split() if _norm_token(w)]
+    # 대본의 (삐) 같은 괄호 지시문은 말할 내용이 아니라 빼고 맞춘다 (C4595: '삐' 클립이 남았음)
+    script_original = [w for w in re.sub(r"\([^()]{0,20}\)", " ", script_text).split() if _norm_token(w)]
     script_tokens = [_norm_token(w) for w in script_original]
     import bisect
     starts = [ks for ks, _ke, _s, _e in keep_ranges]
@@ -2552,46 +2553,85 @@ def select_script_takes(keep_ranges, segments, script_text, head_trim=0.0, tail_
 
     SKIP_SPOKEN = -0.35   # NG 테이크 단어 건너뛰기 (싸게)
     SKIP_SCRIPT = -1.6    # 대본 단어 빠뜨리기 (비싸게)
-    # dp[i][j]: spoken[:i] 와 script[:j] 정렬 최고 점수
-    prev = [SKIP_SCRIPT * j for j in range(m + 1)]
-    back = []             # 행마다 선택 기록 (0=대각,1=spoken건너뜀,2=script건너뜀)
+    # 테이크 갈아타기 벌점 (사용자 보고 2026-12, C4595 프로그램 결과 vs 완성본):
+    # 단어마다 따로 고르면 같은 문장을 여러 번 찍었을 때 '로봇 관절을 통째로'(1번 테이크)
+    # + '만드는'(2번) + '삼현이랑'(3번)처럼 문장 중간에 테이크를 갈아타서, 엔지 조각이 섞이고
+    # 멀쩡한 테이크 끝부분(작게 말한 말끝)이 잘려 나갔다. 건너뛰기를 '새로 시작할 때마다'
+    # 벌점을 줘서 한 테이크를 끝까지 이어 쓰는 쪽을 고르게 한다 (affine gap).
+    # 그냥 건너뛰기 시작은 조금만, '클립 중간에서' 건너뛰기 시작(그 클립 뒷말을 버리고 다른 테이크로
+    # 넘어감)은 크게 벌점. 통째로 버리는 클립(NG 테이크)은 클립 경계에서 건너뛰니 벌점이 작다.
+    GAP_OPEN = -0.3
+    GAP_OPEN_IN_CLIP = -1.5
+    NEG = -1e18
+    # M: 마지막이 대본과 짝짓기/대본 건너뛰기, S: 마지막이 인식 단어 건너뛰기
+    prevM = [SKIP_SCRIPT * j for j in range(m + 1)]
+    prevS = [NEG] * (m + 1)
+    backM, backS = [], []  # 행마다 선택 기록
     for i in range(1, n + 1):
-        cur = [SKIP_SPOKEN * i] + [0.0] * m
-        row = bytearray(m + 1)
+        curM = [NEG] * (m + 1)
+        curS = [NEG] * (m + 1)
+        curS[0] = SKIP_SPOKEN * i            # 맨 앞 잡담은 벌점 없이
+        rowM = bytearray(m + 1)              # 0=M에서 대각 1=S에서 대각 2=M에서 대본건너뜀 3=S에서 대본건너뜀
+        rowS = bytearray(m + 1)              # 0=M에서 새로 건너뛰기 1=S에서 이어 건너뛰기
         a = spoken[i - 1][0]
+        bonus = i * 0.0005                   # 같은 문장을 여러 번 찍었으면 뒤 테이크를 선호
+        open_pen = GAP_OPEN + (GAP_OPEN_IN_CLIP if i >= 2 and spoken[i - 1][1] == spoken[i - 2][1] else 0.0)
+        # 클립 맨 끝 단어가 대본 단어의 앞 절반도 안 되면('삼현이랑' → '삼') 말하다 끊긴 것 →
+        # 그 테이크를 고를 근거로 쓰지 않는다 (뒷부분만 다시 말한 테이크를 쓰게)
+        cut_off = i == n or spoken[i][1] != spoken[i - 1][1]
         for j in range(1, m + 1):
-            # 같은 문장을 여러 번 찍었으면 뒤 테이크를 선호한다
-            # (사용자 손편집본 비교: 앞 테이크가 아니라 뒤의 깨끗한 테이크를 고름)
-            diag = prev[j - 1] + match_score(a, script_tokens[j - 1]) + i * 0.0005
-            skip_s = prev[j] + SKIP_SPOKEN
-            skip_t = cur[j - 1] + SKIP_SCRIPT
-            if diag >= skip_s and diag >= skip_t:
-                cur[j] = diag; row[j] = 0
-            elif skip_s >= skip_t:
-                cur[j] = skip_s; row[j] = 1
+            pm, ps = prevM[j - 1], prevS[j - 1]
+            if pm >= ps:
+                diag, dsrc = pm, 0
             else:
-                cur[j] = skip_t; row[j] = 2
-        back.append(row)
-        prev = cur
+                diag, dsrc = ps, 1
+            b_tok = script_tokens[j - 1]
+            if cut_off and a != b_tok and b_tok.startswith(a) and len(a) * 2 <= len(b_tok):
+                diag += bonus
+            else:
+                diag += match_score(a, b_tok) + bonus
+            lm, ls = curM[j - 1], curS[j - 1]
+            if lm >= ls:
+                left, lsrc = lm + SKIP_SCRIPT, 2
+            else:
+                left, lsrc = ls + SKIP_SCRIPT, 3
+            if diag >= left:
+                curM[j] = diag; rowM[j] = dsrc
+            else:
+                curM[j] = left; rowM[j] = lsrc
+            opn = prevM[j] + SKIP_SPOKEN + (open_pen if j < m else 0.0)   # 맨 뒤 잡담은 벌점 없이
+            ext = prevS[j] + SKIP_SPOKEN
+            if ext >= opn:
+                curS[j] = ext; rowS[j] = 1
+            else:
+                curS[j] = opn; rowS[j] = 0
+        backM.append(rowM); backS.append(rowS)
+        prevM, prevS = curM, curS
     # 역추적: 대본과 짝지어진 spoken 단어 표시
     aligned = [False] * n
     aligned_word = [""] * n   # 짝지어진 대본 단어 (자막 글자는 대본대로, 시간은 실제 발화)
     aligned_idx = [-1] * n
     i, j = n, m
     matched = 0
+    state = 0 if prevM[m] >= prevS[m] else 1
     while i > 0 and j > 0:
-        choice = back[i - 1][j]
-        if choice == 0:
-            if match_score(spoken[i - 1][0], script_tokens[j - 1]) > 0:
-                aligned[i - 1] = True
-                aligned_word[i - 1] = script_original[j - 1]
-                aligned_idx[i - 1] = j - 1
-                matched += 1
-            i -= 1; j -= 1
-        elif choice == 1:
-            i -= 1
+        if state == 0:
+            r = backM[i - 1][j]
+            if r < 2:
+                if match_score(spoken[i - 1][0], script_tokens[j - 1]) > 0:
+                    aligned[i - 1] = True
+                    aligned_word[i - 1] = script_original[j - 1]
+                    aligned_idx[i - 1] = j - 1
+                    matched += 1
+                i -= 1; j -= 1
+                state = r
+            else:
+                j -= 1
+                state = r - 2
         else:
-            j -= 1
+            r = backS[i - 1][j]
+            i -= 1
+            state = 1 if r == 1 else 0
     coverage = matched / max(m, 1)
     if coverage < 0.35:
         return keep_ranges, segments, {"applied": False, "coverage": coverage,
@@ -2670,8 +2710,19 @@ def select_script_takes(keep_ranges, segments, script_text, head_trim=0.0, tail_
 
     prev_aligned = -1
     unaligned_since: list[int] = []   # 직전 정렬 단어 뒤, 정렬 안 된 단어들의 클립번호
+    unaligned_refs: list = []         # 그 단어들의 자막 단어(dict) — 잘못 들은 말을 대본 글자로 바꿀 때
     for idx, ((tok, ci, ws, we, w), ok) in enumerate(zip(spoken, aligned)):
         if ok and ci in kept_ci:
+            # 정렬된 두 단어 사이에서 대본이 빠뜨린 단어 수와, 같은 클립에서 정렬 안 된(잘못 들은)
+            # 단어 수가 똑같으면 1:1 로 대본 글자로 바꾼다 (C4595: '끝이'→'장치까지', '리벤'→'위는',
+            # '로 해냈어'→'98%를 해냈어'). 수가 다르면 예전처럼 둔다(애드립일 수 있음).
+            _miss = list(range(prev_aligned + 1, aligned_idx[idx]))
+            _refs = [r for r in unaligned_refs if r is not None and r[0] == ci]
+            if prev_aligned >= 0 and 0 < len(_miss) <= 3 and len(_refs) == len(_miss) \
+                    and len(_refs) == len(unaligned_refs):
+                for (_c, d), miss in zip(_refs, _miss):
+                    d["word"] = script_original[miss]
+                    d["aligned"] = True
             # 대본에 있는데 자막에서 빠진 단어를 앞 단어 뒤에 채워 넣는다.
             # 단, 연속 4개 이상 빠졌으면 건너뛴 문장·정렬 점프로 보고 채우지 않는다
             # (말하지 않은 문장이 통째로 유령 자막이 되고 한 조각이 30자를 넘었다).
@@ -2686,12 +2737,16 @@ def select_script_takes(keep_ranges, segments, script_text, head_trim=0.0, tail_
         if ok:
             prev_aligned = aligned_idx[idx]
             unaligned_since = []
+            unaligned_refs = []
         else:
             unaligned_since.append(ci)
+        _d = None
         if ci in kept_ci and idx not in frag_idx:
-            clip_words.setdefault(ci, []).append(
-                {"word": (aligned_word[idx] or w["word"]) if ok else w["word"],
-                 "start": ws, "end": we, "aligned": bool(ok)})
+            _d = {"word": (aligned_word[idx] or w["word"]) if ok else w["word"],
+                  "start": ws, "end": we, "aligned": bool(ok)}
+            clip_words.setdefault(ci, []).append(_d)
+        if not ok:
+            unaligned_refs.append((ci, _d) if _d is not None else None)
         if not ok:
             continue
         span = clip_span.setdefault(ci, [ws, we])
