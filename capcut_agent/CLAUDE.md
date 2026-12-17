@@ -5,7 +5,7 @@
 
 ## 다른 AI 버전 반영 (2026-12-17)
 
-사용자가 다른 AI로 컷편집·자막을 바꾼 server.py·index.html 을 줘서 그대로 기준으로 삼음 (내 이전 버전은 커밋 `4282a0e` 근처, zip '내버전_다른AI전').
+사용자가 다른 AI로 컷편집·자막을 바꾼 server.py·index.html 을 줘서 그대로 기준으로 삼음 (내 이전 버전 = 커밋 `06fea9b`, zip '내버전_다른AI전').
 - 들어온 것: `select_script_takes`(대본-인식 단어 전체 DP 정렬로 NG 테이크 정리, 화면 'script-takes' 기본 켬),
   `dedupe_takes_no_script`, 자막 줄나눔 DP(`_dp_chunk_unit`), 취소 버튼 등.
   ※ 줄나눔이 바뀌어 `tests/자막_기준_테스트.py` 원고 기준 몇 줄이 달라짐 — 사용자가 고른 변경이라 그대로 둠.
