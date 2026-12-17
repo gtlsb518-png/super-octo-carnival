@@ -35,27 +35,6 @@ CUTOUT_DIR = BASE_DIR / "outputs" / "cutouts"   # 배경 지운 투명 PNG 보�
 for d in [UPLOAD_DIR, OUTPUT_DIR, CUTOUT_DIR]:
     d.mkdir(parents=True, exist_ok=True)
 
-
-def _mat_path(f: str) -> str:
-    """
-    브라우저에 저장된 자료 경로가 예전 프로그램 폴더(다른 곳에 압축 푼 것)를 가리켜 없으면,
-    지금 프로그램 폴더의 materials / outputs/cutouts 에 같은 이름 파일이 있는지 찾아 그 경로를 준다.
-    (작업 자동 저장은 브라우저에 남아서, 프로그램 폴더를 옮기면 썸네일 404·자료 빠짐이 생겼다)
-    """
-    if not f:
-        return f
-    p = Path(f)
-    try:
-        if p.exists():
-            return f
-        for d in (BASE_DIR / "materials", CUTOUT_DIR):
-            q = d / p.name
-            if q.is_file():
-                return str(q)
-    except Exception:
-        pass
-    return f
-
 _draft_cache: dict[str, Path] = {}
 _asr_lock = asyncio.Lock()
 _cancel_event = threading.Event()      # 취소 버튼 → 처리 단계마다 확인
@@ -5244,7 +5223,7 @@ async def process_video(
             title_text = (body.get("title") or "").strip()
             date_text = (body.get("date") or "").strip()
             effect_dur = float(body.get("effect_dur") or 0)
-            bg_files = {str(Path(_mat_path(p))) for p in (body.get("bg_files") or []) if p}
+            bg_files = {str(Path(p)) for p in (body.get("bg_files") or []) if p}
             stroke_size = float(body.get("stroke_size") or 0.15)
             unify_place = body.get("unify_place", True)
     except Exception:
@@ -5268,10 +5247,10 @@ async def process_video(
                 if isinstance(e, dict) and e.get("files"):
                     extras.append({"place": e.get("place", "auto"), "custom": _custom_place(e.get("custom")), "clip": _clip_range(e.get("clip")),
                                    "bg": e.get("bg") if e.get("bg") in ("cut", "cut_stroke") else "none",
-                                   "files": [_mat_path(f) for f in e["files"] if f][:1]})
+                                   "files": [f for f in e["files"] if f][:1]})
             items.append({**it, "place": g.get("place", "auto"), "bg": bg, "blur": bool(g.get("blur")),
                           "custom": _custom_place(g.get("custom")), "clip": _clip_range(g.get("clip")),
-                          "files": [_mat_path(f) for f in (g.get("files") or []) if f], "extras": extras})
+                          "files": [f for f in (g.get("files") or []) if f], "extras": extras})
         if any(it["files"] or it["extras"] for it in items):
             broll_sections.append({"span": br["span"], "no": i + 1, "items": items})
 
@@ -5770,7 +5749,7 @@ async def get_media(path: str, request: Request):
     영상 자료를 브라우저에서 재생 (미리보기에서 쓸 구간 고르기용).
     앞뒤로 건너뛰며 볼 수 있게 Range 요청을 직접 처리한다 (starlette 버전과 상관없이).
     """
-    p = Path(_mat_path(path))
+    p = Path(path)
     if not p.exists() or not p.is_file() or p.suffix.lower() not in VIDEO_EXTS_PLAY:
         raise HTTPException(404, "영상을 찾을 수 없습니다.")
     size = p.stat().st_size
@@ -5810,7 +5789,7 @@ async def get_thumb(path: str, w: int = 320, t: float = 0.5):
     선택한 파일의 미리보기 이미지 (목록에서 마우스 올렸을 때 사용).
     이미지는 원본을 그대로, 영상은 첫 프레임을 ffmpeg으로 뽑아 반환한다.
     """
-    p = Path(_mat_path(path))
+    p = Path(path)
     if not p.exists() or not p.is_file():
         raise HTTPException(404, "파일을 찾을 수 없습니다.")
 
@@ -5867,7 +5846,7 @@ async def cutout_preview(path: str, stroke: bool = True, size: float = 0.15):
     자료 칸에서 '배경제거'를 고르면 바로 투명 PNG를 만들어 미리 보여준다.
     draft 만들 때와 같은 설정이면 같은 파일을 다시 쓴다(두 번 처리 안 함).
     """
-    p = Path(_mat_path(path))
+    p = Path(path)
     if not p.exists() or p.suffix.lower() not in IMAGE_EXTS:
         return JSONResponse({"error": "이미지 파일만 배경제거할 수 있습니다"})
     loop = asyncio.get_event_loop()
@@ -6071,11 +6050,11 @@ def _broll_sections_from(broll_in: list, brackets: list[dict]) -> list[dict]:
             bg = g.get("bg") if g.get("bg") in ("cut", "cut_stroke") else "none"
             extras = [{"place": e.get("place", "auto"), "custom": _custom_place(e.get("custom")), "clip": _clip_range(e.get("clip")),
                        "bg": e.get("bg") if e.get("bg") in ("cut", "cut_stroke") else "none",
-                       "files": [_mat_path(f) for f in e["files"] if f][:1]}
+                       "files": [f for f in e["files"] if f][:1]}
                       for e in (g.get("extras") or []) if isinstance(e, dict) and e.get("files")]
             items.append({**it, "place": g.get("place", "auto"), "bg": bg, "blur": bool(g.get("blur")),
                           "custom": _custom_place(g.get("custom")), "clip": _clip_range(g.get("clip")),
-                          "files": [_mat_path(f) for f in (g.get("files") or []) if f], "extras": extras})
+                          "files": [f for f in (g.get("files") or []) if f], "extras": extras})
         if any(it["files"] or it["extras"] for it in items):
             out.append({"span": br["span"], "no": i + 1, "items": items})
     return out
