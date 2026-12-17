@@ -2630,6 +2630,44 @@ def select_script_takes(keep_ranges, segments, script_text, head_trim=0.0, tail_
             start, j = spoken[j][2], j - 1
         prev_end = spoken[j][3] if j >= 0 and spoken[j][1] == ci else None
         frag_spans.setdefault(ci, []).append((start, we, nws, prev_end))
+    # ── 대본 다른 자리 말 · 다시 시작한 조각 (사용자 보고 2026-12, C4595) ──
+    # 남긴 클립 안에서 대본과 짝지어지지 않은 말 중, 대본에 있는 단어로 된 1~5단어 묶음은
+    #  ① 바로 앞/뒤 대본 문장을 다시 말한 조각('넷째, 로봇 | 넷째, 근육이랑', '맡은 | 맡은 LG이노텍을',
+    #     '중국이 앞서가도, | 중국이 앞서가도,') → 자막에서 빼고 소리도 도려낸다
+    #  ② 대본 다른 자리의 종목 이름이 끼어든 것('HL만도 근데…', '연기금 HL만도 연기금이') → 자막에서만 뺀다
+    #     (인식 힌트로 넣은 대본 이름을 쉬는 곳·웅얼거린 곳에 지어 넣는 경우)
+    # 대본에 없는 말(애드립·인식 변형 '자근')은 예전처럼 둔다.
+    script_vocab = set(script_tokens)
+
+    def _in_vocab(t: str) -> bool:
+        return t in script_vocab or (len(t) >= 2 and any(t in v or v in t for v in script_vocab if len(v) >= 2))
+
+    idx = 0
+    while idx < n:
+        if aligned[idx] or spoken[idx][1] not in kept_ci or idx in frag_idx:
+            idx += 1
+            continue
+        ci = spoken[idx][1]
+        e = idx
+        while e + 1 < n and not aligned[e + 1] and spoken[e + 1][1] == ci and e + 1 not in frag_idx and e + 1 - idx < 5:
+            e += 1
+        run = list(range(idx, e + 1))
+        toks = [spoken[k][0] for k in run]
+        if sum(1 for t in toks if _in_vocab(t)) >= max(1, 0.6 * len(toks)):
+            nxt = [spoken[j][0] for j in range(e + 1, min(n, e + 15)) if aligned[j] and spoken[j][1] == ci][:8]
+            prv = [spoken[j][0] for j in range(idx - 1, max(-1, idx - 15), -1) if aligned[j] and spoken[j][1] == ci][:8]
+            near = nxt + prv
+            again = sum(1 for t in toks if any(t in v or v in t for v in near)) >= max(1, 0.6 * len(toks))
+            frag_idx.update(run)                      # 자막에서 뺀다 (①·② 모두)
+            if again:                                 # ① 다시 말한 조각 → 소리도 도려낸다
+                ws0, we0 = spoken[idx][2], spoken[e][3]
+                nj = next((j for j in range(e + 1, n) if spoken[j][1] == ci and aligned[j]), None)
+                nws = spoken[nj][2] if nj is not None else keep_ranges[ci][1]
+                pj = next((j for j in range(idx - 1, -1, -1) if spoken[j][1] == ci), None)
+                prev_end = spoken[pj][3] if pj is not None and pj not in run else None
+                frag_spans.setdefault(ci, []).append((ws0, we0, nws, prev_end))
+        idx = e + 1
+
     prev_aligned = -1
     unaligned_since: list[int] = []   # 직전 정렬 단어 뒤, 정렬 안 된 단어들의 클립번호
     for idx, ((tok, ci, ws, we, w), ok) in enumerate(zip(spoken, aligned)):
@@ -5405,7 +5443,8 @@ async def process_video(
                 if script_takes and not script_text:
                     keep_ranges, raw_subs, _take_stats = dedupe_takes_no_script(keep_ranges, raw_subs)
                     if _take_stats.get("applied"):
-                        yield f"data: {json.dumps({'step': 'asr', 'msg': f"대본이 없어 반복 테이크만 정리: 클립 {_take_stats['dropped_clips']}개 버리고 {_take_stats['kept_clips']}개 남김 (대본을 넣으면 더 정확해요)"})}\n\n"
+                        _m = f"대본이 없어 반복 테이크만 정리: 클립 {_take_stats['dropped_clips']}개 버리고 {_take_stats['kept_clips']}개 남김 (대본을 넣으면 더 정확해요)"
+                        yield f"data: {json.dumps({'step': 'asr', 'msg': _m})}\n\n"
                     else:
                         yield f"data: {json.dumps({'step': 'asr', 'msg': '⚠ 대본이 없어 NG 테이크 정리를 못 했어요. 대본을 넣으면 같은 문장 반복을 정리합니다.'})}\n\n"
                 if script_text and script_takes:
@@ -5418,9 +5457,11 @@ async def process_video(
                     except Exception:
                         pass
                     if _take_stats.get("applied"):
-                        yield f"data: {json.dumps({'step': 'asr', 'msg': f"대본 기준 NG 테이크 정리: 클립 {_take_stats['clips_before']}개 중 {_take_stats['dropped_clips']}개 버리고 {_take_stats['kept_clips']}개 남김 (대본 일치 {_take_stats['coverage']*100:.0f}%, 인식 {_take_stats['spoken']}단어/대본 {_take_stats['script_tokens']}단어  )"})}\n\n"
+                        _m = f"대본 기준 NG 테이크 정리: 클립 {_take_stats['clips_before']}개 중 {_take_stats['dropped_clips']}개 버리고 {_take_stats['kept_clips']}개 남김 (대본 일치 {_take_stats['coverage']*100:.0f}%, 인식 {_take_stats['spoken']}단어/대본 {_take_stats['script_tokens']}단어  )"
+                        yield f"data: {json.dumps({'step': 'asr', 'msg': _m})}\n\n"
                     else:
-                        yield f"data: {json.dumps({'step': 'asr', 'msg': f"⚠ NG 테이크 정리 건너뜀: 대본 일치 {_take_stats.get('coverage',0)*100:.0f}% (인식 {_take_stats.get('spoken',0)}단어/대본 {_take_stats.get('script_tokens',0)}단어, 클립 {_take_stats.get('clips_before',0)}개  )"})}\n\n"
+                        _m = f"⚠ NG 테이크 정리 건너뜀: 대본 일치 {_take_stats.get('coverage',0)*100:.0f}% (인식 {_take_stats.get('spoken',0)}단어/대본 {_take_stats.get('script_tokens',0)}단어, 클립 {_take_stats.get('clips_before',0)}개  )"
+                        yield f"data: {json.dumps({'step': 'asr', 'msg': _m})}\n\n"
                 if script_text:
                     yield f"data: {json.dumps({'step': 'asr', 'msg': f'대본 {len(script_text)}자 수신 → 문맥 대조 교정 중...'})}\n\n"
                 else:
