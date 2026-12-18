@@ -2510,16 +2510,55 @@ def fit_chunk_durations(chunks: list[dict], clip_start: int, clip_end: int) -> l
 def _prefer_later_takes(spoken, script_tokens, sent_of, aligned, aligned_word, aligned_idx,
                         script_original, match_score):
     """
-    같은 말을 여러 번 찍었으면 '뒤 테이크'를 쓴다 (사용자 2026-12-18: "엔지컷이 계속 들어가,
-    뒷부분에 나오는 게 보통 오케이 컷이야").
-    정렬(DP)은 인식이 조금 틀린 뒤 테이크보다 인식이 깔끔한 앞(NG) 테이크를 고를 때가 있다.
-    고른 테이크(같은 클립에서 이어 짝지어진 단어 묶음)마다, 그 뒤 ~ 다음 짝지어진 말 사이(버려진 말)에
-    같은 대본 구간을 다시 말한 테이크가 있고 거의 다 말했으면(대본 단어 70% 이상, 앞 테이크보다
-    1단어 이하 적게, 한 덩어리) 그 테이크로 바꾼다. 여러 번 다시 말했으면 맨 마지막 것.
+    같은 말을 여러 번 찍었으면 '완벽하게 말한 마지막 테이크'를 쓴다.
+    사용자 2026-12-18: "엔지컷이 계속 들어가, 뒷부분에 나오는 게 보통 오케이 컷이야"
+                       "그냥 말하는 게 들어가. 한 문장 다 완벽히 만들어진 것만 오케이 컷이야"
+    완벽한 테이크 = 그 대본 구간 단어를 빠짐없이 순서대로 말했고(잘못 들은 단어 1개까지는 1:1 바꿔치기로 봄),
+                    그 클립 안에 다른 말(잡담·다시 시작한 조각)이 섞이지 않은 것.
+    고른 테이크(같은 클립에서 이어 짝지어진 단어 묶음)마다
+      ① 뒤쪽 버려진 말 속에 완벽한 테이크가 있으면 → 그중 마지막 것
+      ② 없고 지금 테이크가 완벽하지 않은데 앞쪽 버려진 말 속에 완벽한 게 있으면 → 그중 마지막 것
+      ③ 그 외에는 그대로
     """
     n = len(spoken)
     if not n:
         return
+    clip_words: dict[int, list[int]] = {}
+    for i in range(n):
+        clip_words.setdefault(spoken[i][1], []).append(i)
+
+    def perfect_at(cand: list[int], sent_j: list[int]):
+        """cand 맨 앞 단어부터 대본 구간을 완벽히 말했으면 짝 목록, 아니면 None."""
+        B = len(sent_j)
+        pairs, x, y, subs = [], 0, 0, 0
+        while y < B and x < len(cand):
+            if match_score(spoken[cand[x]][0], script_tokens[sent_j[y]]) > 0:
+                pairs.append((cand[x], sent_j[y])); x += 1; y += 1
+            elif subs == 0 and y + 1 < B and x + 1 < len(cand) and \
+                    match_score(spoken[cand[x + 1]][0], script_tokens[sent_j[y + 1]]) > 0:
+                subs = 1; x += 1; y += 1                       # 잘못 들은 단어 1개 (바꿔치기)
+            else:
+                return None
+        if y < B or len(pairs) < max(2, B - 1):
+            return None
+        used = {cand[k] for k in range(x)}
+        clips = {spoken[i][1] for i in used}
+        # 그 클립들 안에 테이크 말 말고 다른 말이 있으면 완벽하지 않음 (잡담·다시 시작 조각)
+        if any(i not in used for c in clips for i in clip_words[c]):
+            return None
+        if spoken[cand[x - 1]][3] - spoken[cand[0]][2] > 2.5 + 0.6 * B:
+            return None                                          # 한 덩어리로 말한 게 아님
+        return pairs
+
+    def last_perfect(region: list[int], sent_j: list[int]):
+        starts = [r for p, r in enumerate(region)
+                  if p == 0 or spoken[r][1] != spoken[region[p - 1]][1]]
+        for st in reversed(starts):
+            got = perfect_at([r for r in region if r >= st], sent_j)
+            if got:
+                return got
+        return None
+
     units, i = [], 0
     while i < n:
         if not aligned[i]:
@@ -2537,39 +2576,17 @@ def _prefer_later_takes(spoken, script_tokens, sent_of, aligned, aligned_word, a
         sent_j = list(range(js[0], js[-1] + 1))
         if len(sent_j) < 2:
             continue
-        lo = max(cur) + 1
+        lo, hi0 = max(cur) + 1, min(cur)
         hi = next((i for i in range(lo, n) if aligned[i]), n)
-        region = [i for i in range(lo, hi) if not aligned[i]]
-        if len(region) < 2:
-            continue
-        need = max(int(len(sent_j) * 0.7 + 0.999), len(cur) - 1, 2)
-        best = None
-        # 클립이 시작하는 자리마다 그 뒤 말들을 대본 구간과 맞춰 본다 (늦은 자리부터 → 처음 맞는 게 마지막 테이크)
-        starts = [r for p, r in enumerate(region) if p == 0 or spoken[r][1] != spoken[region[p - 1]][1]]
-        for st in reversed(starts):
-            cand = [r for r in region if r >= st]
-            A, B = len(cand), len(sent_j)
-            ok = [[match_score(spoken[cand[x]][0], script_tokens[sent_j[y]]) > 0 for y in range(B)]
-                  for x in range(A)]
-            L = [[0] * (B + 1) for _ in range(A + 1)]
-            for x in range(A - 1, -1, -1):
-                for y in range(B - 1, -1, -1):
-                    L[x][y] = 1 + L[x + 1][y + 1] if ok[x][y] else max(L[x + 1][y], L[x][y + 1])
-            if L[0][0] < need:
+        lo0 = next((i for i in range(hi0 - 1, -1, -1) if aligned[i]), -1) + 1
+        after = [i for i in range(lo, hi) if not aligned[i]]
+        best = last_perfect(after, sent_j) if len(after) >= 2 else None
+        if not best:
+            cur_ok = perfect_at(sorted(clip_words[spoken[cur[0]][1]]), sent_j)
+            if cur_ok:
                 continue
-            pairs, x, y = [], 0, 0
-            while x < A and y < B:
-                if ok[x][y] and L[x][y] == 1 + L[x + 1][y + 1]:
-                    pairs.append((cand[x], sent_j[y])); x += 1; y += 1
-                elif L[x + 1][y] >= L[x][y + 1]:
-                    x += 1
-                else:
-                    y += 1
-            # 다시 말한 테이크는 한 덩어리여야 한다 (여기저기 흩어진 단어 모음이면 안 바꿈)
-            if spoken[pairs[-1][0]][2] - spoken[pairs[0][0]][2] > 2.5 + 0.6 * B:
-                continue
-            best = pairs
-            break
+            before = [i for i in range(lo0, hi0) if not aligned[i]]
+            best = last_perfect(before, sent_j) if len(before) >= 2 else None
         if not best:
             continue
         for i in cur:
