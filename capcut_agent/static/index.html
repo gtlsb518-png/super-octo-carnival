@@ -1316,11 +1316,12 @@
     drawBroll();
   }
 
-  // 아직 파일을 안 넣은(다운 안 받은) 자료 칸 이름 목록 — '3번', '괄호 2'
+  // 아직 파일을 안 넣은(다운 안 받은) 자료 번호 목록 — '3번', '7번'
+  // 번호 없는 괄호(✂ 로 문장마다 만든 것)는 자료를 안 넣어도 되는 칸이라 세지 않는다 (사용자 보고 2026-12-18)
   function missingBroll() {
     const out = [];
-    brollModel.forEach((b, bi) => b.items.forEach(i => {
-      if (!i.obj.files.length && !i.obj.busy) out.push(i.obj.no != null ? i.obj.no + '번' : `괄호 ${bi + 1}`);
+    brollModel.forEach(b => b.items.forEach(i => {
+      if (i.obj.no != null && !i.obj.files.length && !i.obj.busy) out.push(i.obj.no + '번');
     }));
     return out;
   }
