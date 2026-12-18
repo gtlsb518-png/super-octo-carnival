@@ -438,7 +438,7 @@
     <div class="card-title">자막 설정</div>
     <div style="display:flex; align-items:center; gap:14px;">
       <label style="display:flex; align-items:center; gap:8px; cursor:pointer;">
-        <input type="checkbox" id="use-subtitle" checked style="width:16px; height:16px; accent-color:var(--accent);" />
+        <input type="checkbox" id="use-subtitle" checked autocomplete="off" style="width:16px; height:16px; accent-color:var(--accent);" />
         <span style="font-size:12px;">Whisper 자동 자막 생성 (한국어)</span>
       </label>
       <span style="font-size:11px; color:var(--muted);">GPU large-v3 · 처음 켜면 자동 설치 + 모델 다운로드 (~3GB, 시간 걸림)</span>
@@ -480,6 +480,8 @@
         <span style="display:flex; gap:6px; flex-shrink:0; margin-left:10px;">
           <button class="btn btn-ghost" style="padding:5px 12px; font-size:11px; white-space:nowrap;"
                   onclick="document.getElementById('script-file').click()">📄 .txt 불러오기</button>
+          <button class="btn btn-ghost" style="padding:5px 12px; font-size:11px; white-space:nowrap;"
+                  onclick="resetWork()" title="저장된 대본·자료 칸을 지우고 처음부터">🗑 새로 시작</button>
           <button class="btn btn-primary" style="padding:5px 12px; font-size:11px; white-space:nowrap;"
                   onclick="wrapSentences()">✂ 문장마다 [ ] 만들기</button>
         </span>
@@ -1475,6 +1477,8 @@
     try { const v = localStorage.getItem('ng-restart'); if (v !== null) document.getElementById('ng-restart').checked = v === '1'; } catch (e) {}
     try { document.getElementById('broll-in-cut').checked = localStorage.getItem('broll-in-cut') === '1'; } catch (e) {}
     try { document.getElementById('split-audio').checked = localStorage.getItem('split-audio') === '1'; } catch (e) {}
+    // 자막 생성은 항상 켠 채로 시작 (사용자 요청 2026-12 — 브라우저가 예전 체크 상태를 되살려 꺼져 있던 것 방지)
+    try { document.getElementById('use-subtitle').checked = true; } catch (e) {}
     try { const v = localStorage.getItem('script-takes'); if (v !== null) document.getElementById('script-takes').checked = v === '1'; } catch (e) {}
   })();
 
