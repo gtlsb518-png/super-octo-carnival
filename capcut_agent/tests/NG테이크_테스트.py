@@ -1,0 +1,154 @@
+import sys
+from pathlib import Path
+sys.path.insert(0, str(Path(__file__).parent.parent))
+import server as sv
+
+def seg(a, text):
+    words = text.split()
+    return {"start": a, "end": a + len(words), "text": text,
+            "words": [{"word": w, "start": a + i, "end": a + i + 1}
+                      for i, w in enumerate(words)]}
+
+# 같은 문장 3번 찍고 잡담 섞인 경우: 한 번만 남아야 한다
+segs = [seg(0, "잠깐 현대차가"), seg(3, "잠깐 현대차가 협력사들 관세를"),
+        seg(8, "크게 대신 내준대"), seg(12, "아 이거 뭐지"),
+        seg(15, "바로 화신이야"), seg(18, "바로 화신이야")]
+keep = [(s["start"], s["end"], int(s["start"]*1e6), int(s["end"]*1e6)) for s in segs]
+script = "잠깐 현대차가 협력사들 관세를 크게 대신 내준대. 바로 화신이야."
+new_keep, new_segs, stats = sv.select_script_takes(keep, segs, script)
+texts = " ".join(s["text"] for s in new_segs)
+assert stats["applied"], stats
+assert texts.count("잠깐") == 1, texts
+assert texts.count("화신이야") == 1, texts
+assert "뭐지" not in texts, texts
+
+# 대본이 전혀 다르면 원본 유지
+k2, s2, st2 = sv.select_script_takes(keep, segs, "전혀 다른 내용의 대본입니다 오늘 날씨가 좋습니다")
+assert not st2["applied"] and len(k2) == len(keep), st2
+
+def make(clips):
+    segs, keep = [], []
+    for start, words in clips:
+        t, ws = start, []
+        for w, d in words:
+            ws.append({"word": w, "start": t, "end": t + d}); t += d
+        segs.append({"start": start, "end": t,
+                     "text": " ".join(w for w, _ in words), "words": ws})
+        keep.append((start, t, int(start * 1e6), int(t * 1e6)))
+    return keep, segs
+
+SCRIPT = "잠깐 현대차가 관세를 내준대 바로 화신이야"
+GOOD = [("잠깐", .4), ("현대차가", .5), ("관세를", .5), ("내준대", .5)]
+TAIL = [("바로", .4), ("화신이야", .6)]
+
+# 같은 문장 여러 테이크면 뒤쪽 테이크가 남아야 한다
+keep, segs = make([(0.0, GOOD[:3]), (2.0, GOOD[:3]), (4.0, GOOD), (6.5, TAIL)])
+nk, ns, st = sv.select_script_takes(keep, segs, SCRIPT)
+assert nk[0][0] >= 4.0 - 0.01, nk
+
+# 클립 뒤에 붙은 NG(0.9초)를 잘라낸 뒤, 다음 클립과 이어 붙이면서
+# 잘라낸 NG 구간이 다시 포함되면 안 된다 (자막에 없는 NG 소리 방지)
+keep, segs = make([(0.0, GOOD + [("망했다", .45), ("다시", .45)]), (2.9, TAIL)])
+nk, ns, st = sv.select_script_takes(keep, segs, SCRIPT)
+assert nk[0][1] <= 2.1 and nk[1][0] >= 2.9 - 0.01, nk
+assert "망했다" not in " ".join(s["text"] for s in ns)
+
+# 다음 클립 앞에 붙은 NG도 마찬가지
+keep, segs = make([(0.0, GOOD), (2.0, [("망했다", .45), ("다시", .45)] + TAIL)])
+nk, ns, st = sv.select_script_takes(keep, segs, SCRIPT)
+assert nk[0][1] <= 2.0 + 0.01 and nk[1][0] >= 2.7, nk
+assert "망했다" not in " ".join(s["text"] for s in ns)
+
+# 사이가 짧은 쉼뿐인 가까운 클립은 여전히 하나로 이어져야 한다
+keep, segs = make([(0.0, GOOD), (2.3, TAIL)])
+nk, ns, st = sv.select_script_takes(keep, segs, SCRIPT)
+assert len(nk) == 1, nk
+
+# 이어 붙인 뒤 0.67초 쉼(마 뜨는 구간)은 나눠서 빠져야 한다.
+# (이어 붙이기 0.75초 이하 + 나누기 0.8초 초과였던 사각지대 회귀 방지)
+keep, segs = make([(0.0, GOOD), (2.57, TAIL)])
+nk, ns, st = sv.select_script_takes(keep, segs, SCRIPT)
+assert len(nk) == 2, nk
+assert nk[0][1] <= 2.0 + 0.11 and nk[1][0] >= 2.57 - 0.11, nk
+
+# 대본에 있는데 인식에서 빠진 단어(작은)는 채워 넣는다
+S2 = "가전이랑 공장 기계에 들어가는 작은 모터를 오십년 만든 회사야"
+keep, segs = make([(0.0, [("가전이랑", .4), ("공장", .4), ("기계에", .4),
+                          ("들어가는", .4), ("모터를", .4), ("오십년", .4),
+                          ("만든", .4), ("회사야", .4)])])
+nk, ns, st = sv.select_script_takes(keep, segs, S2)
+assert "작은 모터를" in ns[0]["text"], ns[0]["text"]
+
+# 인식 변형(자근)이 이미 자막에 있으면 대본 단어를 중복으로 넣지 않는다
+# (2026-12-17 변경: 빠진 대본 단어 수 = 잘못 들은 단어 수면 대본 글자로 바꾼다 → '자근'이 '작은'으로, 한 번만)
+keep, segs = make([(0.0, [("가전이랑", .4), ("공장", .4), ("기계에", .4),
+                          ("들어가는", .4), ("자근", .3), ("모터를", .4),
+                          ("오십년", .4), ("만든", .4), ("회사야", .4)])])
+nk, ns, st = sv.select_script_takes(keep, segs, S2)
+assert ns[0]["text"].count("작은") == 1 and "자근" not in ns[0]["text"], ns[0]["text"]
+
+# 건너뛴 문장(연속 4단어 이상 빠짐)은 유령 자막으로 채우지 않는다
+S3 = "처음 문장 시작해요 중간에 있는 이 문장은 통째로 건너뛰고 말하지 않았어요 마지막 문장 끝나요"
+keep, segs = make([(0.0, [("처음", .3), ("문장", .3), ("시작해요", .4),
+                          ("마지막", .3), ("문장", .3), ("끝나요", .4)])])
+nk, ns, st = sv.select_script_takes(keep, segs, S3)
+assert "건너뛰고" not in ns[0]["text"], ns[0]["text"]
+
+# 첫 단어가 빠진 경우도 채워 넣는다
+keep, segs = make([(0.0, [("공장", .4), ("기계에", .4), ("들어가는", .4),
+                          ("작은", .3), ("모터를", .4), ("오십년", .4),
+                          ("만든", .4), ("회사야", .4)])])
+nk, ns, st = sv.select_script_takes(keep, segs, S2)
+assert ns[0]["text"].startswith("가전이랑"), ns[0]["text"]
+# 다시 시작하며 겹친 조각(주가→주가가)은 자막뿐 아니라 소리도 빠져야 한다.
+# v30은 자막에서만 빼서 클립 앞 0.6초 안 조각 소리가 그대로 남았다.
+S4 = "주가가 반토막 나면서 힘들었지"
+keep, segs = make([(0.0, [("주가", .3), ("주가가", .4), ("반토막", .4),
+                          ("나면서", .4), ("힘들었지", .5)])])
+nk, ns, st = sv.select_script_takes(keep, segs, S4)
+assert nk[0][0] >= 0.3 - 0.01, nk            # 조각 구간(0~0.3초)이 클립에 없음
+assert ns[0]["text"] == S4, ns[0]["text"]
+assert st["coverage"] == 1.0 and st["restart_frags"] == 1, st
+
+# 클립 중간 겹친 조각(배당→배당수익률도)도 그 구간만 도려낸다
+S5 = "그래서 배당수익률도 두배가 되는거지"
+keep, segs = make([(0.0, [("그래서", .4), ("배당", .3), ("배당수익률도", .6),
+                          ("두배가", .4), ("되는거지", .5)])])
+nk, ns, st = sv.select_script_takes(keep, segs, S5)
+assert not any(a < 0.7 - 0.01 and b > 0.4 + 0.01 for a, b, *_ in nk), nk
+assert " ".join(s["text"] for s in ns) == S5, ns
+
+# 조각이 연달아 붙어도(주→주가→주가가) 전부 빠진다
+keep, segs = make([(0.0, [("주", .2), ("주가", .3), ("주가가", .4),
+                          ("반토막", .4), ("나면서", .4), ("힘들었지", .5)])])
+nk, ns, st = sv.select_script_takes(keep, segs, S4)
+assert nk[0][0] >= 0.5 - 0.01 and ns[0]["text"] == S4, (nk, ns)
+
+# 대본에 두 단어가 다 있으면(배당·배당수익률도) 정상 발화라 건드리지 않는다
+S6 = "배당 배당수익률도 두배가 되는거지 정말이야"
+keep, segs = make([(0.0, [("배당", .3), ("배당수익률도", .6), ("두배가", .4),
+                          ("되는거지", .5), ("정말이야", .5)])])
+nk, ns, st = sv.select_script_takes(keep, segs, S6)
+assert len(nk) == 1 and nk[0][0] <= 0.01 and ns[0]["text"] == S6, (nk, ns)
+assert st["restart_frags"] == 0, st
+
+# 정렬된 단어끼리 부분문자열이어도(반도체·반도체값이) 건드리지 않는다
+S7 = "주가는 반도체 반도체값이 꼭지라는 걱정에"
+keep, segs = make([(0.0, [("주가는", .4), ("반도체", .4), ("반도체값이", .6),
+                          ("꼭지라는", .5), ("걱정에", .4)])])
+nk, ns, st = sv.select_script_takes(keep, segs, S7)
+assert len(nk) == 1 and ns[0]["text"] == S7 and st["restart_frags"] == 0, (nk, ns, st)
+
+# 겹친 조각이 아닌 중간 말(음)은 v28처럼 넓게 자르지 않고 그대로 둔다
+keep, segs = make([(0.0, [("그래서", .4), ("음", .2), ("배당수익률도", .6),
+                          ("두배가", .4), ("되는거지", .5)])])
+nk, ns, st = sv.select_script_takes(keep, segs, S5)
+assert len(nk) == 1 and "음" in ns[0]["text"], (nk, ns)
+
+# 다음 클립 앞에 붙은 조각을 잘라낸 뒤 이어 붙이기가 다시 포함시키지 않는다
+keep, segs = make([(0.0, [("그래서", .4), ("지금", .4), ("주목해", .5)]),
+                   (1.6, [("주가", .3), ("주가가", .4), ("반토막", .4), ("났어", .4)])])
+nk, ns, st = sv.select_script_takes(keep, segs, "그래서 지금 주목해 주가가 반토막 났어")
+assert not any(a < 1.9 - 0.01 and b > 1.6 + 0.01 for a, b, *_ in nk), nk
+assert "주가 주가가" not in " ".join(s["text"] for s in ns), ns
+print("NG 테이크 테스트 통과")
