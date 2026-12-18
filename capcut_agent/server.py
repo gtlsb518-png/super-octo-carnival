@@ -2507,94 +2507,6 @@ def fit_chunk_durations(chunks: list[dict], clip_start: int, clip_end: int) -> l
     return chunks
 
 
-def _prefer_later_takes(spoken, script_tokens, sent_of, aligned, aligned_word, aligned_idx,
-                        script_original, match_score):
-    """
-    같은 말을 여러 번 찍었으면 '완벽하게 말한 마지막 테이크'를 쓴다.
-    사용자 2026-12-18: "엔지컷이 계속 들어가, 뒷부분에 나오는 게 보통 오케이 컷이야"
-                       "그냥 말하는 게 들어가. 한 문장 다 완벽히 만들어진 것만 오케이 컷이야"
-    완벽한 테이크 = 그 대본 구간 단어를 빠짐없이 순서대로 말했고(잘못 들은 단어 1개까지는 1:1 바꿔치기로 봄),
-                    그 클립 안에 다른 말(잡담·다시 시작한 조각)이 섞이지 않은 것.
-    고른 테이크(같은 클립에서 이어 짝지어진 단어 묶음)마다
-      ① 뒤쪽 버려진 말 속에 완벽한 테이크가 있으면 → 그중 마지막 것
-      ② 없고 지금 테이크가 완벽하지 않은데 앞쪽 버려진 말 속에 완벽한 게 있으면 → 그중 마지막 것
-      ③ 그 외에는 그대로
-    """
-    n = len(spoken)
-    if not n:
-        return
-    clip_words: dict[int, list[int]] = {}
-    for i in range(n):
-        clip_words.setdefault(spoken[i][1], []).append(i)
-
-    def perfect_at(cand: list[int], sent_j: list[int]):
-        """cand 맨 앞 단어부터 대본 구간을 완벽히 말했으면 짝 목록, 아니면 None."""
-        B = len(sent_j)
-        pairs, x, y, subs = [], 0, 0, 0
-        while y < B and x < len(cand):
-            if match_score(spoken[cand[x]][0], script_tokens[sent_j[y]]) > 0:
-                pairs.append((cand[x], sent_j[y])); x += 1; y += 1
-            elif subs == 0 and y + 1 < B and x + 1 < len(cand) and \
-                    match_score(spoken[cand[x + 1]][0], script_tokens[sent_j[y + 1]]) > 0:
-                subs = 1; x += 1; y += 1                       # 잘못 들은 단어 1개 (바꿔치기)
-            else:
-                return None
-        if y < B or len(pairs) < max(2, B - 1):
-            return None
-        used = {cand[k] for k in range(x)}
-        clips = {spoken[i][1] for i in used}
-        # 그 클립들 안에 테이크 말 말고 다른 말이 있으면 완벽하지 않음 (잡담·다시 시작 조각)
-        if any(i not in used for c in clips for i in clip_words[c]):
-            return None
-        if spoken[cand[x - 1]][3] - spoken[cand[0]][2] > 2.5 + 0.6 * B:
-            return None                                          # 한 덩어리로 말한 게 아님
-        return pairs
-
-    def last_perfect(region: list[int], sent_j: list[int]):
-        starts = [r for p, r in enumerate(region)
-                  if p == 0 or spoken[r][1] != spoken[region[p - 1]][1]]
-        for st in reversed(starts):
-            got = perfect_at([r for r in region if r >= st], sent_j)
-            if got:
-                return got
-        return None
-
-    units, i = [], 0
-    while i < n:
-        if not aligned[i]:
-            i += 1; continue
-        u = [i]; k = i + 1
-        while k < n and spoken[k][1] == spoken[i][1]:
-            if aligned[k]:
-                u.append(k)
-            k += 1
-        units.append(u); i = k
-    for cur in units:
-        if not all(aligned[i] for i in cur):
-            continue
-        js = sorted(aligned_idx[i] for i in cur)
-        sent_j = list(range(js[0], js[-1] + 1))
-        if len(sent_j) < 2:
-            continue
-        lo, hi0 = max(cur) + 1, min(cur)
-        hi = next((i for i in range(lo, n) if aligned[i]), n)
-        lo0 = next((i for i in range(hi0 - 1, -1, -1) if aligned[i]), -1) + 1
-        after = [i for i in range(lo, hi) if not aligned[i]]
-        best = last_perfect(after, sent_j) if len(after) >= 2 else None
-        if not best:
-            cur_ok = perfect_at(sorted(clip_words[spoken[cur[0]][1]]), sent_j)
-            if cur_ok:
-                continue
-            before = [i for i in range(lo0, hi0) if not aligned[i]]
-            best = last_perfect(before, sent_j) if len(before) >= 2 else None
-        if not best:
-            continue
-        for i in cur:
-            aligned[i] = False; aligned_word[i] = ""; aligned_idx[i] = -1
-        for i, j in best:
-            aligned[i] = True; aligned_word[i] = script_original[j]; aligned_idx[i] = j
-
-
 def select_script_takes(keep_ranges, segments, script_text, head_trim=0.0, tail_trim=0.0):
     """
     대본 기준으로 NG 테이크를 정리한다.
@@ -2606,14 +2518,7 @@ def select_script_takes(keep_ranges, segments, script_text, head_trim=0.0, tail_
     대본과 너무 안 맞으면(다른 영상 대본 등) 원본 그대로 돌려준다.
     """
     # 대본의 (삐) 같은 괄호 지시문은 말할 내용이 아니라 빼고 맞춘다 (C4595: '삐' 클립이 남았음)
-    script_original, sent_of = [], []      # sent_of: 대본 단어마다 몇 번째 문장인지 (. ? ! · 줄 끝)
-    _sid = 0
-    for _line in re.sub(r"\([^()]{0,20}\)", " ", script_text).splitlines():
-        _toks = [w for w in _line.split() if _norm_token(w)]
-        for _k, _w in enumerate(_toks):
-            script_original.append(_w); sent_of.append(_sid)
-            if _w.endswith((".", "?", "!")) or _k == len(_toks) - 1:
-                _sid += 1
+    script_original = [w for w in re.sub(r"\([^()]{0,20}\)", " ", script_text).split() if _norm_token(w)]
     script_tokens = [_norm_token(w) for w in script_original]
     import bisect
     starts = [ks for ks, _ke, _s, _e in keep_ranges]
@@ -2727,9 +2632,6 @@ def select_script_takes(keep_ranges, segments, script_text, head_trim=0.0, tail_
             r = backS[i - 1][j]
             i -= 1
             state = 1 if r == 1 else 0
-    _prefer_later_takes(spoken, script_tokens, sent_of, aligned, aligned_word, aligned_idx,
-                        script_original, match_score)
-    matched = sum(aligned)
     coverage = matched / max(m, 1)
     if coverage < 0.35:
         return keep_ranges, segments, {"applied": False, "coverage": coverage,
