@@ -3874,12 +3874,14 @@ _MARK_SYMS = '"!?*~#@^&|`'
 _SEARCH_MARK_RE = re.compile(
     r";([^;\n]+);|'([^'\n]+)'|" + "|".join(
         r"(?<![^\s\[(])" + re.escape(c) + r"(?=\S)([^" + re.escape(c) + r"\n]*?\S)" + re.escape(c)
-        for c in _MARK_SYMS))
+        for c in _MARK_SYMS)
+    # %말% (사용자 대본 2026-12): '60%' 같은 숫자 퍼센트와 헷갈리지 않게 안쪽 첫·끝 글자가 숫자가 아닐 때만
+    + r"|(?<![^\s\[(])%(?=[^\s\d%])([^%\n]*?[^\s\d%])%")
 
 
 # 찾기 표시 기호 → 자료 종류 (사용자 지정 2026-12). '자동'일 때 이 종류의 자리 안에서만 고른다
 MARK_KIND = {"'": "image", "!": "chart", ";": "article", "?": "video"}
-_MARK_SYM_ORDER = [";", "'"] + list(_MARK_SYMS)          # _SEARCH_MARK_RE 그룹 순서
+_MARK_SYM_ORDER = [";", "'"] + list(_MARK_SYMS) + ["%"]   # _SEARCH_MARK_RE 그룹 순서
 
 
 def _first_mark_sym(t: str) -> str:
@@ -3890,13 +3892,75 @@ def _first_mark_sym(t: str) -> str:
     return _MARK_SYM_ORDER[gi]
 
 
-def _strip_search_marks(t: str) -> tuple[str, list[str]]:
-    """찾기용 기호(;말; / '말')를 지우고 말만 남긴다. 표시돼 있던 말 목록도 돌려준다."""
+# 찾기 표시 바로 뒤에 붙어도 '말한 것'으로 보는 조사·어미 ('!한화오션!을', '?lng배?가', '?군함?이든')
+_MARK_PARTICLES = {
+    "은", "는", "이", "가", "을", "를", "의", "에", "에서", "에게", "도", "만", "랑", "이랑", "과", "와",
+    "로", "으로", "든", "이든", "라는", "이라는", "인데", "야", "이야", "고", "이고", "까지", "부터",
+    "처럼", "보다", "어", "아", "요", "께", "한테", "이라", "라", "이나", "나", "죠", "지",
+}
+
+
+def _solo_mark_words(raw: str) -> set[str]:
+    """대본에서 한 단어짜리 찾기 표시('!한화엔진!')의 말 — 검색기가 다른 표시 앞에 끼워 넣는 종목 이름 후보."""
+    out = set()
+    for m in _SEARCH_MARK_RE.finditer(raw):
+        w = next(g for g in m.groups() if g is not None).strip()
+        if w and not re.search(r"\s", w):
+            out.add(_norm_token(re.sub(r"[a-z]+$", "", w)))
+    return {w for w in out if w}
+
+
+def _strip_search_marks(t: str, solo: set[str] | frozenset = frozenset(),
+                        raw: str | None = None, off: int = 0) -> tuple[str, list[str]]:
+    """
+    찾기용 기호(;말; / '말' / %말% …)를 지우고 말만 남긴다. 표시돼 있던 말 목록도 돌려준다.
+    자료 검색기가 찾기용으로 '끼워 넣은' 말(원래 대본에 없는 말)은 자막 대본에서 뺀다 (사용자 요청 2026-12:
+    '자료 찾는 대본 그대로 넣지 말고 원래 대본처럼'). 실제 대본 비교로 찾은 규칙:
+      ① 표시만 한 줄에 있음                '15. !한화엔진!'               → 뺌
+      ② 한 단어 표시 뒤에 조사가 아닌 말이 바로 붙음
+                                            '?액화질소?영하', '!한화엔진s!기관' → 표시 말 뺌
+      ③ 한 단어 표시 앞의 소문자 영어       '?lng배?가', '?lng가스선?'      → '배가', '가스선'
+      ④ %말. 나머지% 의 앞 말(꼬리표)       '%군함. 잠수함이랑 군함%'       → '잠수함이랑 군함'
+                                            '%AI. 에 집중돼서…%'            → 'AI에 집중돼서…' (뒤가 조사면 붙임)
+      ⑤ 여러 단어 표시 맨 앞에, 다른 곳에서 한 단어로 표시된 종목 이름이 붙음
+                                            ';한화엔진 연기금이…;', \'한국카본 탱크\'를 → 맨 앞 말 뺌
+    (잘못 빼도 실제로 말했으면 인식된 말이 자막에 그대로 남는다 — 빼는 쪽이 안전)
+    """
     kws: list[str] = []
 
     def keep(m):
         w = next(g for g in m.groups() if g is not None)
         kws.append(w.strip())
+        # 앞뒤 문맥은 원래 대본 줄에서 본다 (괄호·번호로 잘린 조각만 보면 '13. !한국카본!,' 이 표시만 있는 줄로 보임)
+        src, a0, a1 = (raw, off + m.start(), off + m.end()) if raw is not None else (m.string, m.start(), m.end())
+        before = src[:a0].rsplit("\n", 1)[-1]
+        after = src[a1:].split("\n", 1)[0]
+        body = w.strip()
+        # ① 표시만 있는 줄 (자료 번호 '15.' 와 괄호는 빼고 본다)
+        line_rest = _BROLL_NUM_RE.sub("", " " + re.sub(r"[\[\]]", " ", before) + " ") + after
+        if not re.sub(r"[\s.,!?;:%'\"\[\]]", "", line_rest):
+            return ""
+        single = not re.search(r"\s", body)
+        if single:
+            glued = re.match(r"[가-힣A-Za-z0-9]+", after)
+            if glued and glued.group(0) not in _MARK_PARTICLES:
+                return ""                                           # ②
+            mm = re.match(r"[a-z]+(?=[가-힣])", body)
+            if mm:
+                return w.replace(mm.group(0), "", 1)                  # ③
+            return w
+        sym = _MARK_SYM_ORDER[next(i for i, g in enumerate(m.groups()) if g is not None)]
+        if sym == "%":
+            mm = re.match(r"\s*(\S+)\.\s+(\S+)(.*)$", w, re.S)
+            if mm:                                                    # ④
+                label, first, rest = mm.groups()
+                if first in _MARK_PARTICLES:
+                    return label + first + rest
+                # 꼬리표를 빼면 그 마침표(문장 끝)도 사라지므로 표시 뒤에 문장부호가 없으면 붙여 준다
+                return first + rest + ("" if re.match(r"[.,!?]", after) else ".")
+        first = body.split()[0]
+        if solo and _norm_token(first) in solo and len(body.split()) >= 2:
+            return w.replace(first, "", 1).lstrip()                  # ⑤
         return w
     return _SEARCH_MARK_RE.sub(keep, t), kws
 
@@ -3907,36 +3971,57 @@ def parse_broll_script(raw: str) -> tuple[str, list[dict]]:
     괄호: {"span": (시작, 끝), "items": [{"no": 번호|None, "start": 시작 글자, "keyword": 말}]}
     글자 위치는 모두 '뺀 대본' 기준. 번호 없는 괄호는 항목 하나(no=None).
     """
-    def plain(t: str) -> str:
+    solo = _solo_mark_words(raw)
+
+    def plain(t: str, off: int) -> str:
         # 괄호 밖: 찾기 표시 + 자료 번호(1.)도 뺀다 — 안 빼면 대본 맞춤에서 '잠깐, 1' 처럼 자막에 들어감
-        return _strip_search_marks(_BROLL_NUM_RE.sub("", t))[0]
+        # (찾기 표시를 먼저 — 원래 대본 위치로 앞뒤 문맥을 보려고)
+        return _BROLL_NUM_RE.sub("", _strip_search_marks(t, solo, raw, off)[0])
 
     out = ""
     brackets: list[dict] = []
     pos = 0
     for m in _BRACKET_RE.finditer(raw):
-        out += plain(raw[pos:m.start()])
+        out += plain(raw[pos:m.start()], pos)
         content = m.group(1)
+        c0 = m.start(1)
         a = len(out)
         nums = list(_BROLL_NUM_RE.finditer(content))
         items: list[dict] = []
         if not nums:
-            c, kw = _strip_search_marks(content)
+            c, kw = _strip_search_marks(content, solo, raw, c0)
             out += c
             items.append({"no": None, "start": a, "keyword": kw[0] if kw else "",
                           "sym": _first_mark_sym(content)})
         else:
-            out += _strip_search_marks(content[:nums[0].start()])[0]
+            out += _strip_search_marks(content[:nums[0].start()], solo, raw, c0)[0]
             for i, nm in enumerate(nums):
                 seg = content[nm.end(): nums[i + 1].start() if i + 1 < len(nums) else len(content)]
                 st = len(out)
-                c, kw = _strip_search_marks(seg)
+                c, kw = _strip_search_marks(seg, solo, raw, c0 + nm.end())
                 out += c
                 items.append({"no": int(nm.group(1)), "start": st, "keyword": kw[0] if kw else "",
                               "sym": _first_mark_sym(seg)})
         brackets.append({"span": (a, len(out)), "items": items})
         pos = m.end()
-    out += plain(raw[pos:])
+    out += plain(raw[pos:], pos)
+    # 짝 없이 남은 찾기 기호(';' 하나)는 문장부호 앞·끝에서 지운다 ('담았어;.' → '담았어.')
+    # (글자 수가 바뀌므로 괄호 위치도 같이 당긴다)
+    keep_idx = [i for i, ch in enumerate(out)
+                if not (ch == ";" and (i + 1 == len(out) or out[i + 1] in ".,!?\n \t"))]
+    if len(keep_idx) != len(out):
+        newpos = {}
+        for k, i in enumerate(keep_idx):
+            newpos[i] = k
+        def mp(x):
+            while x < len(out) and x not in newpos:
+                x += 1
+            return newpos.get(x, len(keep_idx))
+        out = "".join(out[i] for i in keep_idx)
+        for b in brackets:
+            b["span"] = (mp(b["span"][0]), mp(b["span"][1]))
+            for it in b["items"]:
+                it["start"] = mp(it["start"])
     return out, brackets
 
 

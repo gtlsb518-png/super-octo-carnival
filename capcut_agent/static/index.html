@@ -1116,9 +1116,11 @@
   const MARK_SYMS = '"!?*~#@^&|`';
   const reEsc = c => c.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   const MARK_SRC = ";([^;\\n]+);|'([^'\\n]+)'|" + [...MARK_SYMS].map(c =>
-    `(?<![^\\s\\[(])${reEsc(c)}(?=\\S)([^${reEsc(c)}\\n]*?\\S)${reEsc(c)}`).join('|');
+    `(?<![^\\s\\[(])${reEsc(c)}(?=\\S)([^${reEsc(c)}\\n]*?\\S)${reEsc(c)}`).join('|')
+    // %말% — '60%' 와 헷갈리지 않게 안쪽 첫·끝 글자가 숫자가 아닐 때만 (서버와 같은 규칙)
+    + "|(?<![^\\s\\[(])%(?=[^\\s\\d%])([^%\\n]*?[^\\s\\d%])%";
 
-  const MARK_SYM_LIST = [';', "'", ...MARK_SYMS];      // MARK_SRC 의 그룹 순서
+  const MARK_SYM_LIST = [';', "'", ...MARK_SYMS, '%'];      // MARK_SRC 의 그룹 순서
   function stripMarks(t) {
     const kws = [], syms = [];
     const c = t.replace(new RegExp(MARK_SRC, 'g'), (m, ...g) => {
