@@ -16,6 +16,11 @@ for name in ("조선주_검색기대본.txt", "조선주_검색기대본_괄호.
     if br:
         assert sorted(it["no"] for x in br for it in x["items"] if it["no"] is not None) == list(range(1, 23)), name
 
+# 표시만 있는 괄호('[15. !한화엔진!]')는 다음 문장에 붙는다 (안 그러면 자막 자리를 못 찾아 자료가 빠짐)
+clean, br = sv.parse_broll_script((HERE / "data/조선주_검색기대본_괄호.txt").read_text(encoding="utf-8"))
+b15 = next(b for b in br if any(it["no"] == 15 for it in b["items"]))
+assert clean[b15["span"][0]:b15["span"][1]].startswith("근데 구독자들한테"), clean[b15["span"][0]:b15["span"][1]]
+
 # '60%' 같은 숫자 퍼센트는 찾기 표시가 아니다
 c, _ = sv.parse_broll_script("대장주들이 고점 대비 60% 가까이 토막이 났고 20% 올랐어.")
 assert c == "대장주들이 고점 대비 60% 가까이 토막이 났고 20% 올랐어.", c

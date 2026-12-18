@@ -4084,6 +4084,21 @@ def parse_broll_script(raw: str) -> tuple[str, list[dict]]:
         brackets.append({"span": (a, len(out)), "items": items})
         pos = m.end()
     out += plain(raw[pos:], pos)
+    # 표시만 있던 괄호('[15. !한화엔진!]')는 말이 다 빠져 길이가 0 → 자막에서 자리를 못 찾아 자료가 빠진다.
+    # 바로 뒤 문장(다음 문장 끝까지, 없으면 줄 끝까지)에 나오게 한다.
+    for b in brackets:
+        a0, a1 = b["span"]
+        if out[a0:a1].strip():
+            continue
+        k = a1
+        while k < len(out) and out[k].isspace():
+            k += 1
+        m_end = re.search(r"[.?!](?=\s|$)|\n", out[k:])
+        e = k + (m_end.end() if m_end else len(out) - k)
+        if e > k:
+            b["span"] = (k, e)
+            for it in b["items"]:
+                it["start"] = k
     # 짝 없이 남은 찾기 기호(';' 하나)는 문장부호 앞·끝에서 지운다 ('담았어;.' → '담았어.')
     # (글자 수가 바뀌므로 괄호 위치도 같이 당긴다)
     keep_idx = [i for i, ch in enumerate(out)
