@@ -415,6 +415,14 @@
         대본이 있을 때만 동작합니다. 대본을 한 번 읽는 데 쓰인 테이크만 남기고
         나머지 반복·잡담 구간은 버립니다.
       </div>
+      <label style="display:flex; align-items:center; gap:8px; cursor:pointer; font-size:12px; margin-top:10px; padding-left:22px;">
+        <input type="checkbox" id="last-complete" checked style="accent-color:var(--accent);"
+          onchange="try{localStorage.setItem('last-complete', this.checked ? '1' : '0')}catch(e){}" />
+        <span>↳ 같은 문장은 <b>끝까지 말한 테이크 중 마지막</b> 것으로</span>
+      </label>
+      <div style="font-size:11px; color:var(--dim); margin-top:4px; line-height:1.6; padding-left:44px;">
+        필요한 컷이 잘려 나가면 이것만 끄고 다시 돌려 보세요.
+      </div>
     </div>
   </div>
 
@@ -926,7 +934,7 @@
     const ngShort = chk('ng-on') ? num('ng-short', 1.5) : 0;
 
     const xhr = new XMLHttpRequest();
-    xhr.open('POST', `/api/process?video_path=${encoded}&noise_db=${noiseDb}&min_silence=${minSil}&use_subtitle=${useSub}&ratio=${encodeURIComponent(ratio)}&max_sub_chars=${maxChars}${ratio === '9:16' ? '&sub_y=' + subYNorm() : ''}&head_trim=${headTrim}&tail_trim=${tailTrim}&min_clip=${minClip}&ng_short=${ngShort}&ng_restart=${chk('ng-restart', true)}&auto_noise=${autoNoise}&gain_db=${Math.max(0, Math.min(20, val('gain-db', 17)))}&split_audio=${chk('split-audio', false)}&script_takes=${chk('script-takes', true)}`);
+    xhr.open('POST', `/api/process?video_path=${encoded}&noise_db=${noiseDb}&min_silence=${minSil}&use_subtitle=${useSub}&ratio=${encodeURIComponent(ratio)}&max_sub_chars=${maxChars}${ratio === '9:16' ? '&sub_y=' + subYNorm() : ''}&head_trim=${headTrim}&tail_trim=${tailTrim}&min_clip=${minClip}&ng_short=${ngShort}&ng_restart=${chk('ng-restart', true)}&auto_noise=${autoNoise}&gain_db=${Math.max(0, Math.min(20, val('gain-db', 17)))}&split_audio=${chk('split-audio', false)}&script_takes=${chk('script-takes', true)}&last_complete=${chk('last-complete', true)}`);
 
     xhr.setRequestHeader('Content-Type', 'application/json');
 
@@ -1481,6 +1489,7 @@
     try { document.getElementById('split-audio').checked = localStorage.getItem('split-audio') === '1'; } catch (e) {}
     // 자막 생성은 항상 켠 채로 시작 (사용자 요청 2026-12 — 브라우저가 예전 체크 상태를 되살려 꺼져 있던 것 방지)
     try { document.getElementById('use-subtitle').checked = true; } catch (e) {}
+    try { const v = localStorage.getItem('last-complete'); if (v !== null) document.getElementById('last-complete').checked = v === '1'; } catch (e) {}
     try { const v = localStorage.getItem('script-takes'); if (v !== null) document.getElementById('script-takes').checked = v === '1'; } catch (e) {}
   })();
 

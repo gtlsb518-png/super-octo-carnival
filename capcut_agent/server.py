@@ -2507,7 +2507,75 @@ def fit_chunk_durations(chunks: list[dict], clip_start: int, clip_end: int) -> l
     return chunks
 
 
-def select_script_takes(keep_ranges, segments, script_text, head_trim=0.0, tail_trim=0.0):
+def _last_complete_takes(spoken, script_tokens, sent_of, aligned, aligned_word, aligned_idx,
+                         script_original, match_score):
+    """
+    문장마다 '끝까지 말한' 테이크 중 마지막 것을 쓴다 (사용자 제안 2026-12-18:
+    "같은 문장 얘기할 때 먼저 끝까지 얘기하는지 들어서, 끝까지 얘기한 것 중 마지막 걸로").
+    끝까지 = 대본 문장 첫 단어(못 알아들었으면 두 번째)부터 마지막 단어까지 순서대로,
+             틀림(잘못 들음·군말·빠뜨림)은 문장 6단어당 1개까지, 한 덩어리로 말한 것.
+    찾는 범위 = 앞 문장으로 고른 말 뒤 ~ 다음 문장으로 고른 말 앞. 끝까지 말한 게 없으면 원래 고른 그대로.
+    실측(C4552 프로그램 원본 194클립 vs 손편집본 2종): 완성본 살린 비율 87→90~91%, 더 넣은 NG 10.6→7.8초.
+    """
+    n = len(spoken)
+    sents = {}
+    for j, s in enumerate(sent_of):
+        sents.setdefault(s, []).append(j)
+    chosen = {}
+    for i in range(n):
+        if aligned[i]:
+            chosen.setdefault(sent_of[aligned_idx[i]], []).append(i)
+    order = sorted(chosen)
+    for k, sid in enumerate(order):
+        sj = sents[sid]
+        B = len(sj)
+        if B < 2:
+            continue
+        lo = max(chosen[order[k - 1]]) + 1 if k > 0 else 0
+        hi = min(chosen[order[k + 1]]) if k + 1 < len(order) else n
+        best, best_err = None, 99
+        for p in range(lo, hi):
+            # 문장 첫 단어(또는 두 번째)부터 시작
+            first_ok = match_score(spoken[p][0], script_tokens[sj[0]]) > 0
+            # 첫 단어를 못 알아들은 경우만 두 번째 단어부터 (바로 앞이 첫 단어면 거기서 시작한 것)
+            if not (first_ok or (B > 2 and match_score(spoken[p][0], script_tokens[sj[1]]) > 0
+                                 and not (p > lo and match_score(spoken[p - 1][0], script_tokens[sj[0]]) > 0))):
+                continue
+            x, y = p, 0 if match_score(spoken[p][0], script_tokens[sj[0]]) > 0 else 1
+            pairs, miss, extra = [], y, 0
+            while y < B and x < hi:
+                if x + 1 < hi and match_score(spoken[x][0], script_tokens[sj[y]]) < 2 and \
+                        match_score(spoken[x + 1][0], script_tokens[sj[y]]) == 2:
+                    extra += 1; x += 1                          # '배당 | 배당수익률도' 처럼 다시 시작한 조각
+                elif match_score(spoken[x][0], script_tokens[sj[y]]) > 0:
+                    pairs.append((x, sj[y])); x += 1; y += 1
+                elif y + 1 < B and x + 1 < hi and match_score(spoken[x + 1][0], script_tokens[sj[y + 1]]) > 0:
+                    miss += 1; x += 1; y += 1                  # 잘못 들음 (바꿔치기)
+                elif x + 1 < hi and match_score(spoken[x + 1][0], script_tokens[sj[y]]) > 0:
+                    extra += 1; x += 1                          # 군말 하나
+                elif y + 1 < B and match_score(spoken[x][0], script_tokens[sj[y + 1]]) > 0:
+                    miss += 1; y += 1                           # 대본 단어 하나 빠뜨림
+                else:
+                    break
+                if miss + extra > max(1, B // 6):
+                    break
+            if y >= B and miss + extra <= max(1, B // 6) and \
+                    spoken[pairs[-1][0]][3] - spoken[pairs[0][0]][2] < 1.5 + 0.7 * B:
+                # 끝까지 말함 → 뒤의 것일수록 덮어씀. 단 같은 클립 안에서 더 늦게 시작하는 건
+                # 틀림이 더 적을 때만 (같은 테이크를 중간부터 다시 센 것일 수 있음)
+                if not (best and spoken[p][1] == spoken[best[0][0]][1] and miss + extra >= best_err):
+                    best, best_err = pairs, miss + extra
+        if not best:
+            continue
+        for i in chosen[sid]:
+            aligned[i] = False; aligned_word[i] = ""; aligned_idx[i] = -1
+        for i, j in best:
+            aligned[i] = True; aligned_word[i] = script_original[j]; aligned_idx[i] = j
+        chosen[sid] = [i for i, _ in best]
+
+
+def select_script_takes(keep_ranges, segments, script_text, head_trim=0.0, tail_trim=0.0,
+                        last_complete=True):
     """
     대본 기준으로 NG 테이크를 정리한다.
 
@@ -2518,7 +2586,14 @@ def select_script_takes(keep_ranges, segments, script_text, head_trim=0.0, tail_
     대본과 너무 안 맞으면(다른 영상 대본 등) 원본 그대로 돌려준다.
     """
     # 대본의 (삐) 같은 괄호 지시문은 말할 내용이 아니라 빼고 맞춘다 (C4595: '삐' 클립이 남았음)
-    script_original = [w for w in re.sub(r"\([^()]{0,20}\)", " ", script_text).split() if _norm_token(w)]
+    script_original, sent_of = [], []      # sent_of: 대본 단어마다 몇 번째 문장인지 (. ? ! · 줄 끝)
+    _sid = 0
+    for _line in re.sub(r"\([^()]{0,20}\)", " ", script_text).splitlines():
+        _toks = [w for w in _line.split() if _norm_token(w)]
+        for _k, _w in enumerate(_toks):
+            script_original.append(_w); sent_of.append(_sid)
+            if _w.endswith((".", "?", "!")) or _k == len(_toks) - 1:
+                _sid += 1
     script_tokens = [_norm_token(w) for w in script_original]
     import bisect
     starts = [ks for ks, _ke, _s, _e in keep_ranges]
@@ -2632,6 +2707,10 @@ def select_script_takes(keep_ranges, segments, script_text, head_trim=0.0, tail_
             r = backS[i - 1][j]
             i -= 1
             state = 1 if r == 1 else 0
+    if last_complete:
+        _last_complete_takes(spoken, script_tokens, sent_of, aligned, aligned_word, aligned_idx,
+                             script_original, match_score)
+        matched = sum(aligned)
     coverage = matched / max(m, 1)
     if coverage < 0.35:
         return keep_ranges, segments, {"applied": False, "coverage": coverage,
@@ -5339,6 +5418,7 @@ async def process_video(
     ng_restart: bool = True,     # 한 클립 안에서 말을 다시 시작한 앞부분(엔지) 지우기
     split_audio: bool = False,   # 영상 소리를 별도 오디오 트랙으로 분리
     script_takes: bool = True,   # 대본 기준으로 NG 테이크 정리 (같은 문장 반복 제거)
+    last_complete: bool = True,  # 같은 문장은 끝까지 말한 테이크 중 마지막 것 (사용자 제안 2026-12-18)
 ):
     # POST body(JSON)로 대본 + 이어붙일 파일 목록을 받는다:
     #   {"script": "...", "append_files": ["C:/a.mp4", "C:/b.jpg"], "image_dur": 3.0}
@@ -5590,7 +5670,7 @@ async def process_video(
                 if script_text and script_takes:
                     keep_ranges, raw_subs, _take_stats = select_script_takes(
                         keep_ranges, raw_subs, script_text,
-                        head_trim / 1000.0, tail_trim / 1000.0)
+                        head_trim / 1000.0, tail_trim / 1000.0, last_complete=last_complete)
                     try:
                         (OUTPUT_DIR / "ng_debug.json").write_text(
                             json.dumps(_take_stats, ensure_ascii=False, indent=2), encoding="utf-8")
