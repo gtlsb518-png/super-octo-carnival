@@ -1459,7 +1459,7 @@
   // ── 📊 차트 나열 (사용자 요청 2026-12-19) ───────────────────────
   //   [ ] 칸과 따로, 대본 마지막 문장 ~ 영상 끝. 넣은 개수(2~10)대로 chartPlace 자동 배치.
   //   개수별 차트 사이 간격(초, 0.01 단위) · 흐리게(켜면 흐린 세트 + 안 흐린 세트 둘 다)
-  const CL_MAX = 10, CL_GAP_DEFAULT = 0.33;
+  const CL_MAX = 10, CL_GAP_DEFAULT = 0.5;   // 기본 0.5초 (사용자 지정 2026-12-19, 서버와 같게)
   // auto: [ ] 칸에 넣은 차트를 번호(대본) 순서대로 자동으로 가져온다 (사용자 요청 2026-12-19)
   //   manual = 여기에 직접 더 넣은 차트, excluded = 자동 목록에서 ✕ 로 뺀 차트
   let chartLine = {manual: [], excluded: [], auto: true, blur: false, busy: 0};
@@ -1570,7 +1570,7 @@
         ${chartLine.excluded.length ? `<button class="btn btn-ghost" style="padding:2px 10px; font-size:11px;" onclick="chartLine.excluded = []; drawChartLine(false); saveWorkSoon()">뺀 차트 다시 넣기 (${chartLine.excluded.length})</button>` : ''}
         ${n ? `<button class="btn btn-ghost" style="padding:2px 10px; font-size:11px;" onclick="chartLine.manual = []; chartLine.excluded = clAutoFiles(); drawChartLine(false); saveWorkSoon()">전부 빼기</button>` : ''}
       </div>
-      <div style="margin-top:8px; font-size:11px; color:var(--muted);">차트가 1개씩 나오는 간격 — 개수별로 따로 (0.01초 단위). 예) 2개일 때 0.33초마다, 3개일 때 0.25초마다</div>
+      <div style="margin-top:8px; font-size:11px; color:var(--muted);">차트가 1개씩 나오는 간격 — 개수별로 따로 (0.01초 단위). 예) 2개일 때 0.5초마다, 3개일 때 0.4초마다</div>
       <div style="display:flex; gap:4px; flex-wrap:wrap; margin-top:4px;">${gaps}</div>
       ${pv}`;
   }

@@ -4299,7 +4299,7 @@ def _readable_media(path: Path) -> bool:
 
 
 CHART_LINE_MAX = 10                   # 차트 나열 칸: 2~10개 (사용자 지정 2026-12-19)
-CHART_LINE_GAP_DEFAULT = 0.33         # 차트 사이 간격 기본(초) — 예전 고정값 1/3초
+CHART_LINE_GAP_DEFAULT = 0.5          # 차트 사이 간격 기본(초) — 사용자 지정 2026-12-19 (예전 0.33)
 
 
 def _last_sentence_span(clean: str) -> tuple[int, int] | None:
