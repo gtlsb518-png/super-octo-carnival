@@ -4298,6 +4298,70 @@ def _readable_media(path: Path) -> bool:
         return False
 
 
+COMPOUND_DRAFTID_TOKEN = "__AGENT_DRAFT_ID__"   # 복합 클립 안쪽 파일 경로의 프로젝트 id 자리 (저장할 때 바꿔 넣음)
+
+
+def make_compound_clip(lanes: list[list[dict]], inner_videos: list, inner_effects: list,
+                       dur_us: int, start_us: int, canvas: dict, name: str = "차트 나열"
+                       ) -> tuple[dict, dict, dict]:
+    """
+    캡컷 '복합 클립' (사용자 프로젝트의 차트 복합 클립 구조 그대로, 2026-12-19):
+      겉: 영상 재료(path 없음, 이름 '복합 클립') + 세그먼트 1개, extra_material_refs 에 drafts 재료 id
+      drafts 재료(type combination) 안에 작은 draft 통째로 — 빈 메인 줄(flag 0) + 자료 줄들(flag 2)
+      안쪽 draft 는 프로젝트 폴더 subdraft/<안쪽 id>/draft_content.json 에도 저장 (write_subdrafts)
+    lanes: 안쪽 줄마다 세그먼트 목록 (시간은 0 = 복합 클립 시작)
+    반환: (겉 영상 재료, drafts 재료, 겉 세그먼트)
+    """
+    W, H = canvas.get("width", 1080), canvas.get("height", 1920)
+    sub_id = str(uuid.uuid4()).upper()
+    platform = {"os": "windows", "os_version": "10.0.26200", "app_id": 359289,
+                "app_version": "8.7.0", "app_source": "cc",
+                "device_id": "", "hard_disk_id": "", "mac_address": ""}
+    tracks = [{"attribute": 0, "flag": 0, "id": str(uuid.uuid4()).upper(), "is_default_name": True,
+               "name": "", "segments": [], "type": "video"}]
+    for k, segs in enumerate(lanes):
+        for sg in segs:
+            sg["render_index"] = k + 1
+            sg["track_render_index"] = k + 1
+        tracks.append({"attribute": 0, "flag": 2, "id": str(uuid.uuid4()).upper(), "is_default_name": True,
+                       "name": "", "segments": segs, "type": "video"})
+    ratio = "9:16" if H > W else "16:9"
+    inner = _draft_content_dict(sub_id, "original", {"width": W, "height": H}, tracks,
+                                inner_videos, [], dur_us, platform)
+    inner["name"] = name
+    inner["materials"]["video_effects"] = inner_effects
+    inner["config"]["export_range"] = {"start": 0, "duration": dur_us}
+    inner["config"]["maintrack_adsorb"] = False
+    del ratio
+    did = str(uuid.uuid4()).upper()
+    base = f"##_draftpath_placeholder_{COMPOUND_DRAFTID_TOKEN}_##\\subdraft\\{sub_id}\\"
+    drafts_mat = {"id": did, "type": "combination", "name": "", "category_id": "", "category_name": "",
+                  "formula_id": "", "combination_id": str(uuid.uuid4()).upper(), "combination_type": "none",
+                  "aimusic_mv_template_info": None, "precompile_combination": False, "draft": inner,
+                  "draft_file_path": base + "draft_content.json", "draft_cover_path": base + "draft_cover.jpg",
+                  "draft_config_path": base + "sub_draft_config.json"}
+    vid = str(uuid.uuid4()).upper()
+    vmat = _media_material_dict(vid, Path(name), W, H, dur_us, False)
+    vmat.update({"path": "", "media_path": "", "material_url": "", "material_name": "복합 클립 " + name,
+                 "has_audio": False, "extra_type_option": 2, "category_name": "", "source": 0})
+    seg = _media_segment_dict(str(uuid.uuid4()).upper(), vid, 0, dur_us, start_us, False)
+    seg["extra_material_refs"] = [did]
+    return vmat, drafts_mat, seg
+
+
+def write_subdrafts(project_dir: Path, drafts_mats: list, draft_id: str) -> None:
+    """복합 클립 안쪽 draft 를 프로젝트 폴더 subdraft/<id>/ 에 저장하고 경로 자리의 프로젝트 id 를 채운다."""
+    for dm in drafts_mats:
+        for k in ("draft_file_path", "draft_cover_path", "draft_config_path"):
+            if isinstance(dm.get(k), str):
+                dm[k] = dm[k].replace(COMPOUND_DRAFTID_TOKEN, draft_id)
+        inner = dm.get("draft") or {}
+        sub = project_dir / "subdraft" / str(inner.get("id", dm["id"]))
+        sub.mkdir(parents=True, exist_ok=True)
+        (sub / "draft_content.json").write_text(json.dumps(inner, ensure_ascii=False), encoding="utf-8")
+        (sub / "draft_cover.jpg").write_bytes(b"")
+
+
 CHART_LINE_MAX = 10                   # 차트 나열 칸: 2~10개 (사용자 지정 2026-12-19)
 CHART_LINE_GAP_DEFAULT = 0.5          # 차트 사이 간격 기본(초) — 사용자 지정 2026-12-19 (예전 0.33)
 
@@ -4519,6 +4583,8 @@ def build_broll_overlays(sections: list[dict], times: list[tuple[int, int] | Non
             plan = [(k, f, False) for k, f in enumerate(files)]
             if both:
                 plan += [(k, f, True) for k, f in enumerate(files)]
+            inner_lanes: dict[int, list[dict]] = {}       # 차트 여러 개 = 복합 클립 안쪽 줄들
+            inner_mats: list[dict] = []
             for pi, (k, f, blur_copy) in enumerate(plan):
                 if multi:
                     a = min(t0 + gap_us * k, max(t0, t1 - 500_000))   # 차트 사이 간격만큼 늦게 하나씩
@@ -4535,11 +4601,22 @@ def build_broll_overlays(sections: list[dict], times: list[tuple[int, int] | Non
                     else:
                         slot_name = pick_slot(place, f, b - a, it.get("sym", ""))
                         slot = BROLL_SLOTS[slot_name]
+                n_before = len(materials)
                 seg = make_seg(f, a, b, slot, si, None if multi else it.get("clip"))
                 want_blur = blur_copy if both else it.get("blur")
                 if seg and want_blur and (slot_name.startswith("chart") or slot_name == "custom"):
                     add_blur(seg)
-                if seg:
+                if seg and multi:
+                    # 복합 클립 안쪽으로: 재료도 안쪽 draft 로 옮기고, 시간은 복합 클립 시작 기준
+                    inner_mats.extend(materials[n_before:])
+                    del materials[n_before:]
+                    seg["target_timerange"]["start"] -= t0
+                    inner_lanes.setdefault(lane, []).append(seg)
+                    note(si, a, a + seg["target_timerange"]["duration"], 0, slot_name,
+                         f.name + (" (흐리게)" if both and blur_copy else ""))
+                    if not blur_copy:
+                        names.append(f.name)
+                elif seg:
                     put(lane, seg)
                     note(si, a, a + seg["target_timerange"]["duration"], lane, slot_name,
                          f.name + (" (흐리게)" if both and blur_copy else ""))
@@ -4547,15 +4624,23 @@ def build_broll_overlays(sections: list[dict], times: list[tuple[int, int] | Non
                         history.append(slot_name)
                     if not blur_copy:
                         names.append(f.name)
+            if multi and inner_lanes:
+                vmat, dmat, cseg = make_compound_clip(
+                    [inner_lanes[k] for k in sorted(inner_lanes)],
+                    [m for m in inner_mats if m.get("type") != "video_effect"],
+                    [m for m in inner_mats if m.get("type") == "video_effect"],
+                    t1 - t0, t0, canvas, "차트 나열" if sec.get("line") else f"{bno}번 차트")
+                materials.extend([vmat, dmat])
+                put(0, cseg)                                   # 겉에는 복합 클립 하나 = 한 줄
             if names:
                 if multi:
                     history.append(slot_name)
                 logs.append(f"{si} {t0 / 1e6:.1f}~{t1 / 1e6:.1f}초 · "
                             f"{slot['label'] if not multi else BROLL_SLOTS['chart_multi']['label']}"
-                            f"{f' · 간격 {gap_us / 1e6:.2f}초' if multi else ''}{' · 흐리게+그대로 두 세트' if both else ''}"
+                            f"{f' · 간격 {gap_us / 1e6:.2f}초 · 복합 클립 1개' if multi else ''}{' · 흐리게+그대로 두 세트' if both else ''}"
                             f" · {', '.join(names)}")
             pending_extras = [(t0, ex, si) for ex in it.get("extras") or []]
-            place_extras((len(files) * (2 if both else 1)) if multi else (1 if files else 0))
+            place_extras(1 if files else 0)
             continue
 
         # ── 번호 있는 괄호: 번호마다 한 줄씩 위로 쌓는다 ──
@@ -4663,17 +4748,11 @@ def _rewrite_material_paths(text: str, src_dir, dst_dir) -> str:
     return text
 
 
-def _finalize_draft(output_dir: Path, draft_name: str, ratio: str, canvas: dict,
-                    videos_materials: list, text_materials: list, tracks: list,
-                    final_duration: int, source_paths: list[Path],
-                    timeline_id: str, project_id: str, draft_id: str, ts: int,
-                    anim_materials: list | None = None) -> Path:
-    """draft_content/project/meta 조립 + 폴더 저장 (컷편집·시퀀스 공용)."""
-    platform = {"os": "windows", "os_version": "10.0.26200", "app_id": 359289,
-                "app_version": "8.7.0", "app_source": "cc",
-                "device_id": "", "hard_disk_id": "", "mac_address": ""}
-
-    draft_content = {
+def _draft_content_dict(timeline_id: str, ratio: str, canvas: dict, tracks: list,
+                        videos_materials: list, text_materials: list, final_duration: int,
+                        platform: dict, anim_materials: list | None = None) -> dict:
+    """draft_content.json 기본 틀 (컷편집·시퀀스·복합 클립 안쪽 공용)."""
+    return {
         "id": timeline_id, "version": 360000, "new_version": "171.0.0", "name": "",
         "duration": final_duration, "create_time": 0, "update_time": 0,
         "fps": 30.0, "is_drop_frame_timecode": False, "color_space": -1,
@@ -4735,6 +4814,20 @@ def _finalize_draft(output_dir: Path, draft_name: str, ratio: str, canvas: dict,
             "color_correction_fixed_value": 50.0, "normalize_loudness_fixed": False,
             "enhande_voice_fixed": False, "retouch_fixed": False, "enhance_quality_fixed": False,
             "smooth_slow_motion_fixed": False, "fps": {"num": 0, "den": 1}}}
+
+
+def _finalize_draft(output_dir: Path, draft_name: str, ratio: str, canvas: dict,
+                    videos_materials: list, text_materials: list, tracks: list,
+                    final_duration: int, source_paths: list[Path],
+                    timeline_id: str, project_id: str, draft_id: str, ts: int,
+                    anim_materials: list | None = None) -> Path:
+    """draft_content/project/meta 조립 + 폴더 저장 (컷편집·시퀀스 공용)."""
+    platform = {"os": "windows", "os_version": "10.0.26200", "app_id": 359289,
+                "app_version": "8.7.0", "app_source": "cc",
+                "device_id": "", "hard_disk_id": "", "mac_address": ""}
+
+    draft_content = _draft_content_dict(timeline_id, ratio, canvas, tracks, videos_materials,
+                                        text_materials, final_duration, platform, anim_materials)
 
     project_json = {
         "config": {"color_space": -1, "render_index_track_mode_on": False, "use_float_render": False},
@@ -4978,6 +5071,7 @@ def build_draft(
     broll_tracks: list[list[dict]] = []
     broll_files: list[Path] = []
     broll_effects: list[dict] = []         # 차트 '흐리게' 효과 재료
+    broll_drafts: list[dict] = []          # 차트 여러 개 복합 클립 (drafts 재료)
     if broll_sections:
         if not sub_chunks:
             if broll_log is not None:
@@ -5011,8 +5105,9 @@ def build_draft(
                     broll_cache["item_starts"] = item_starts
             b_mats, broll_tracks, b_logs = build_broll_overlays(
                 broll_sections, times, canvas, final_duration, cutouts, item_starts, broll_summary)
-            extra_materials.extend(m for m in b_mats if m.get("type") != "video_effect")
+            extra_materials.extend(m for m in b_mats if m.get("type") not in ("video_effect", "combination"))
             broll_effects.extend(m for m in b_mats if m.get("type") == "video_effect")
+            broll_drafts.extend(m for m in b_mats if m.get("type") == "combination")
             for sec in broll_sections:
                 for it in sec.get("items") or [sec]:
                     for x in [it] + (it.get("extras") or []):
@@ -5153,6 +5248,8 @@ def build_draft(
     _mat_dir = output_dir / draft_name / "materials"
     _copied: dict[str, str] = {}
     _copy_materials_into(_mat_dir, extra_materials)
+    for _dm in broll_drafts:                # 복합 클립 안쪽 차트 파일도 같이
+        _copy_materials_into(_mat_dir, _dm["draft"]["materials"]["videos"])
     for _m in audio_materials:
         if _m.get("path"):
             _m["path"] = _copy_material_into(_mat_dir, _m["path"], _copied)
@@ -5233,7 +5330,7 @@ def build_draft(
             "material_animations": anim_materials, "placeholders": [], "placeholder_infos": [],
             "speeds": [], "common_mask": [], "chromas": [], "text_templates": [],
             "realtime_denoises": [], "audio_pannings": [], "audio_pitch_shifts": [],
-            "video_trackings": [], "hsl": [], "drafts": [], "color_curves": [],
+            "video_trackings": [], "hsl": [], "drafts": broll_drafts, "color_curves": [],
             "hsl_curves": [], "primary_color_wheels": [], "log_color_wheels": [],
             "video_effects": broll_effects, "audio_balances": [], "handwrites": [],
             "manual_deformations": [], "manual_beautys": [], "plugin_effects": [],
@@ -5349,6 +5446,7 @@ def build_draft(
     def write(name, data):
         (draft_dir / name).write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
 
+    write_subdrafts(draft_dir, broll_drafts, draft_id)      # 복합 클립 안쪽 draft (경로의 프로젝트 id 도 채움)
     write("draft_content.json", draft_content)
     write("draft_meta_info.json", draft_meta_info)
     write("project.json", project_json)
@@ -6346,7 +6444,7 @@ def _strip_agent_tracks(dc: dict) -> int:
             still.add(sg.get("material_id"))
             still.update(sg.get("extra_material_refs") or [])
     mats = dc.get("materials", {})
-    for key in ("videos", "video_effects", "material_animations"):
+    for key in ("videos", "video_effects", "material_animations", "drafts"):
         if isinstance(mats.get(key), list):
             mats[key] = [m for m in mats[key] if m.get("id") not in ids or m.get("id") in still]
     return len(gone)
@@ -6471,11 +6569,20 @@ async def apply_broll(request: Request):
     # 공용 materials 폴더를 가리키면 다음 영상을 만들 때 이 프로젝트 자료가 바뀐다.
     # (자료를 어디에·어떻게 놓는지는 그대로고, 파일 보관 위치만 프로젝트 안으로 옮긴다)
     _copy_materials_into(proj / "materials",
-                         [m for m in mats if m.get("type") != "video_effect"])
+                         [m for m in mats if m.get("type") not in ("video_effect", "combination")])
+    _dmats = [m for m in mats if m.get("type") == "combination"]
+    for _dm in _dmats:                      # 복합 클립 안쪽 차트 파일도 프로젝트 안으로
+        _copy_materials_into(proj / "materials", _dm["draft"]["materials"]["videos"])
+    try:
+        _pid = json.loads((proj / "draft_meta_info.json").read_text(encoding="utf-8")).get("draft_id") or dc.get("id", "")
+    except Exception:
+        _pid = dc.get("id", "")
+    write_subdrafts(proj, _dmats, str(_pid))
     logs.extend(b_logs)
     m = dc.setdefault("materials", {})
-    m.setdefault("videos", []).extend(x for x in mats if x.get("type") != "video_effect")
+    m.setdefault("videos", []).extend(x for x in mats if x.get("type") not in ("video_effect", "combination"))
     m.setdefault("video_effects", []).extend(x for x in mats if x.get("type") == "video_effect")
+    m.setdefault("drafts", []).extend(x for x in mats if x.get("type") == "combination")
     segs = sorted((sg for tr in tracks for sg in tr), key=lambda sg: sg["target_timerange"]["start"])
     m.setdefault("material_animations", []).extend(assign_random_effects(segs, effect_dur, proj.name))
     # 메인 영상 줄 바로 위에 넣는다 (직접 넣은 다른 자료·제목은 그 위에 그대로)
@@ -6553,8 +6660,8 @@ async def copy_to_capcut(draft_name: str):
     # draft 안 materials로 복사해 둔 자료는 경로도 캡컷 프로젝트 안쪽으로 바꿔 둔다
     # (outputs 쪽을 가리키면 outputs를 정리하거나 다음 영상을 만들 때 자료가 끊긴다)
     if (dst / "materials").is_dir():
-        for _name in ("draft_content.json", "draft_meta_info.json"):
-            _f = dst / _name
+        for _f in [dst / "draft_content.json", dst / "draft_meta_info.json",
+                   *sorted(dst.glob("subdraft/*/draft_content.json"))]:   # 복합 클립 안쪽도
             if not _f.exists():
                 continue
             _txt = _f.read_text(encoding="utf-8")

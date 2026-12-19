@@ -547,6 +547,12 @@ draft 에 적은 이미지 가로·세로가 실제 표시 크기와 다르면 �
   대본(번호) 순서대로 `clIsChart` = 자리를 차트로 골랐으면 차트 → 아니면 찾기 기호(!말!) → 기호 없으면 파일 이름(차트/chart).
   [ ] 칸 자료는 그 문장에도 그대로 나오고, 차트 나열에도 같이 나온다. 상태: `manual`(직접 더 넣은 것)·`excluded`(✕로 뺀 자동 항목)·`auto`.
 - 간격 뜻(사용자 확인): 차트마다 따로가 아니라 **개수별로 '1개씩 몇 초마다'** 하나 — 화면 문구를 "N개 → X초마다 1개씩"으로.
+- **차트 여러 개는 무조건 복합 클립 하나** (사용자 2026-12-19: "복합 클립으로, 무조건"). `make_compound_clip` / `write_subdrafts`.
+  사용자 프로젝트(dj, 차트 7개 흐리게 복합 클립) 구조 그대로: 겉 = 영상 재료(path 없음, extra_type_option 2) + 세그먼트 1개
+  (extra_material_refs=[drafts id]), materials.drafts 에 type combination + 안쪽 draft 통째로(빈 메인 줄 flag 0 + 차트 줄 flag 2),
+  draft_file_path = `##_draftpath_placeholder_<프로젝트 draft_id>_##\subdraft\<안쪽 id>\draft_content.json` → 그 파일도 실제로 씀.
+  흐리게 효과·차트 재료는 안쪽 draft materials 에. 안쪽 시간은 복합 클립 시작 = 0. 자료 넣기 다시 넣기는 drafts 도 지움.
+  ※ 캡컷에서 실제로 열리는지는 사용자 확인 필요 (sub_draft_config.json 은 내용을 몰라 안 만듦).
 - **2개는 한 줄에 좌우로 겹치지 않게** (사용자 2026-12-19): 화면 가운데 기준 20px 띄움 → X ∓485, Y 1줄 자리. 서버 `chart_multi_place` · 화면 `chartPlace` 같이.
 - 전체 점검(2026-12-19): 컷편집+[ ]자료+차트 나열 → 자막 오류 0·같은 줄 겹침 0·없는 재료 참조 0, 자료 넣기→다시 넣기→되돌리기 2번 = 원본, 새로고침 뒤 차트 나열 유지, JS 오류 0.
 
