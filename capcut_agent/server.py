@@ -4295,6 +4295,56 @@ def _readable_media(path: Path) -> bool:
         return False
 
 
+CHART_LINE_MAX = 10                   # 차트 나열 칸: 2~10개 (사용자 지정 2026-12-19)
+CHART_LINE_GAP_DEFAULT = 0.33         # 차트 사이 간격 기본(초) — 예전 고정값 1/3초
+
+
+def _last_sentence_span(clean: str) -> tuple[int, int] | None:
+    """자막용 대본의 마지막 문장 위치 (. ? ! 또는 줄 끝 기준)."""
+    end = len(clean.rstrip())
+    if end == 0:
+        return None
+    body = clean[:end]
+    cut = -1
+    for m in re.finditer(r"[.?!](?=\s)|\n", body[:-1]):
+        cut = m.end()
+    start = cut + 1 if cut >= 0 else 0
+    while start < end and clean[start].isspace():
+        start += 1
+    return (start, end) if end > start else None
+
+
+def chart_line_section(clean_script: str, chart_line: dict | None) -> tuple[dict | None, str]:
+    """
+    '차트 나열' 칸 (사용자 요청 2026-12-19): [ ] 칸과 따로, 대본이 끝나는 타이밍(마지막 문장 ~ 영상 끝)에
+    넣은 차트 개수(2~10)대로 자동 배치. 개수별 차트 사이 간격(초), 흐리게(켜면 흐린 것·안 흐린 것 두 세트).
+    반환: (섹션 또는 None, 안내 문구)
+    """
+    if not isinstance(chart_line, dict):
+        return None, ""
+    files = [str(f) for f in (chart_line.get("files") or []) if f]
+    if not files:
+        return None, ""
+    msg = ""
+    if len(files) > CHART_LINE_MAX:
+        msg = f"⚠ 차트 나열은 {CHART_LINE_MAX}개까지 — 나머지 {len(files) - CHART_LINE_MAX}개는 뺐습니다"
+        files = files[:CHART_LINE_MAX]
+    if len(files) < 2:
+        return None, "⚠ 차트 나열은 2개부터예요 — 1개라서 넣지 않았습니다"
+    span = _last_sentence_span(clean_script or "")
+    if not span:
+        return None, "⚠ 차트 나열: 대본이 없어서 나올 시간을 못 정했어요"
+    gaps = chart_line.get("gaps") or {}
+    try:
+        gap = float(gaps.get(str(len(files)), CHART_LINE_GAP_DEFAULT))
+    except (TypeError, ValueError):
+        gap = CHART_LINE_GAP_DEFAULT
+    gap = min(max(gap, 0.0), 5.0)
+    item = {"no": None, "place": "chart_multi", "files": files, "blur": bool(chart_line.get("blur")),
+            "gap_us": int(round(gap * 1_000_000)), "bg": "none", "custom": None, "clip": None, "extras": []}
+    return {"span": span, "no": "차트 나열", "line": True, "items": [item]}, msg
+
+
 def build_broll_overlays(sections: list[dict], times: list[tuple[int, int] | None],
                          canvas: dict, final_duration: int,
                          cutouts: dict[str, str] | None = None,
@@ -4408,7 +4458,17 @@ def build_broll_overlays(sections: list[dict], times: list[tuple[int, int] | Non
             logs.append(f"⚠ {bno}번 괄호: 자막에서 대본 위치를 못 찾아 자료를 넣지 않았습니다")
             continue
         t0, t1 = tm
+        if sec.get("line"):
+            t1 = final_duration                                 # 차트 나열: 마지막 문장 ~ 영상 끝까지
+            # 마지막 문장이 짧아 정한 간격대로 다 못 나오면 그만큼 일찍 시작한다 (마지막 차트도 0.5초는 보이게)
+            _it = items[0]
+            _need = int(_it.get("gap_us", CHART_STAGGER_US)) * (len(_it.get("files") or []) - 1) + 500_000
+            if t1 - t0 < _need:
+                t0 = max(0, t1 - _need)
         t0 = max(t0, max(track_end) if track_end else 0)        # 앞 괄호 자료와 겹치지 않게
+        if sec.get("line") and t1 - t0 < _need:
+            logs.append(f"⚠ 차트 나열: 앞 자료와 겹치지 않게 하느라 간격대로 다 못 나와요 "
+                        f"({(t1 - t0) / 1e6:.2f}초 안에 {len(items[0].get('files') or [])}개) — 간격을 줄여 보세요")
         t1 = min(t1, final_duration)
         if t1 - t0 < 100_000:
             logs.append(f"⚠ {bno}번 괄호: 자막 길이가 너무 짧아 건너뜁니다")
@@ -4439,7 +4499,7 @@ def build_broll_overlays(sections: list[dict], times: list[tuple[int, int] | Non
         # ── 번호 없는 괄호: 예전처럼 (차트 여러 개면 나란히, 아니면 나눠서 차례로) ──
         if len(items) == 1 and items[0].get("no") is None:
             it = items[0]
-            si = f"{bno}번 괄호"
+            si = "차트 나열" if sec.get("line") else f"{bno}번 괄호"
             files = [f for f in (usable(x, si) for x in it.get("files") or []) if f]
             # 본 자료 칸이 비어 있어도 '추가 자료'는 넣는다 (그때는 맨 아래 줄부터)
             place = it.get("place") or "auto"
@@ -4449,10 +4509,17 @@ def build_broll_overlays(sections: list[dict], times: list[tuple[int, int] | Non
                 files = files[:CHART_MULTI_MAX]
             names, slot_name = [], ""
             lay = chart_multi_place([size_of(f) for f in files], canvas) if multi else []
-            for k, f in enumerate(files):
+            gap_us = int(it.get("gap_us", CHART_STAGGER_US))
+            # 차트 나열 + 흐리게: 흐린 차트 세트와 안 흐린 차트 세트를 둘 다 넣는다 (사용자 요청 2026-12-19)
+            #   안 흐린 세트 = 아래 줄들, 흐린 세트 = 그 위 줄들 (캡컷에서 필요 없는 줄만 끄거나 지우면 됨)
+            both = multi and bool(sec.get("line")) and bool(it.get("blur"))
+            plan = [(k, f, False) for k, f in enumerate(files)]
+            if both:
+                plan += [(k, f, True) for k, f in enumerate(files)]
+            for pi, (k, f, blur_copy) in enumerate(plan):
                 if multi:
-                    a = min(t0 + CHART_STAGGER_US * k, max(t0, t1 - 500_000))   # 1/3초씩 늦게 하나씩
-                    b, lane = t1, k
+                    a = min(t0 + gap_us * k, max(t0, t1 - 500_000))   # 차트 사이 간격만큼 늦게 하나씩
+                    b, lane = t1, (len(files) + k if blur_copy else k)
                     slot_name = "chart_multi"
                     slot = lay[k]
                 else:
@@ -4466,21 +4533,26 @@ def build_broll_overlays(sections: list[dict], times: list[tuple[int, int] | Non
                         slot_name = pick_slot(place, f, b - a, it.get("sym", ""))
                         slot = BROLL_SLOTS[slot_name]
                 seg = make_seg(f, a, b, slot, si, None if multi else it.get("clip"))
-                if seg and it.get("blur") and (slot_name.startswith("chart") or slot_name == "custom"):
+                want_blur = blur_copy if both else it.get("blur")
+                if seg and want_blur and (slot_name.startswith("chart") or slot_name == "custom"):
                     add_blur(seg)
                 if seg:
                     put(lane, seg)
-                    note(si, a, a + seg["target_timerange"]["duration"], lane, slot_name, f.name)
+                    note(si, a, a + seg["target_timerange"]["duration"], lane, slot_name,
+                         f.name + (" (흐리게)" if both and blur_copy else ""))
                     if not multi:
                         history.append(slot_name)
-                    names.append(f.name)
+                    if not blur_copy:
+                        names.append(f.name)
             if names:
                 if multi:
                     history.append(slot_name)
                 logs.append(f"{si} {t0 / 1e6:.1f}~{t1 / 1e6:.1f}초 · "
-                            f"{slot['label'] if not multi else BROLL_SLOTS['chart_multi']['label']} · {', '.join(names)}")
+                            f"{slot['label'] if not multi else BROLL_SLOTS['chart_multi']['label']}"
+                            f"{f' · 간격 {gap_us / 1e6:.2f}초' if multi else ''}{' · 흐리게+그대로 두 세트' if both else ''}"
+                            f" · {', '.join(names)}")
             pending_extras = [(t0, ex, si) for ex in it.get("extras") or []]
-            place_extras(len(files) if multi else (1 if files else 0))
+            place_extras((len(files) * (2 if both else 1)) if multi else (1 if files else 0))
             continue
 
         # ── 번호 있는 괄호: 번호마다 한 줄씩 위로 쌓는다 ──
@@ -5447,12 +5519,14 @@ async def process_video(
     stroke_size = 0.15
     unify_place = True
     broll_in: list = []
+    chart_line_in = None
     try:
         raw = await request.body()
         if raw:
             body = json.loads(raw.decode("utf-8"))
             script_text = (body.get("script") or "").strip()
             broll_in = body.get("broll") or []
+            chart_line_in = body.get("chart_line")
             append_files = [Path(p) for p in (body.get("append_files") or []) if p]
             image_dur = float(body.get("image_dur") or DEFAULT_IMAGE_DUR_SEC)
             title_text = (body.get("title") or "").strip()
@@ -5488,6 +5562,9 @@ async def process_video(
                           "files": [f for f in (g.get("files") or []) if f], "extras": extras})
         if any(it["files"] or it["extras"] for it in items):
             broll_sections.append({"span": br["span"], "no": i + 1, "items": items})
+    _cl, _cl_msg = chart_line_section(script_text, chart_line_in)
+    if _cl:
+        broll_sections.append(_cl)
 
     # 자막 글자 수: 0 이하면 '자동' → 화면 비율(숏츠/롱폼)에 맞는 권장값
     auto_chars = not (max_sub_chars and max_sub_chars > 0)
@@ -5835,7 +5912,7 @@ async def process_video(
             name = _unique_name(OUTPUT_DIR, video.stem)
             if name != video.stem:
                 yield f"data: {json.dumps({'step': 'draft', 'msg': f'같은 이름 draft가 있어 이전 것은 그대로 두고 {name}(으)로 새로 만들어요'})}\n\n"
-            b_log: list[str] = []
+            b_log: list[str] = [_cl_msg] if _cl_msg else []
             b_sum: list[dict] = []
             b_cache: dict = {}
             # keep_override: 같은 말 반복 자르기까지 반영된 클립을 그대로 draft에 쓴다
@@ -6329,6 +6406,9 @@ async def apply_broll(request: Request):
     proj = _project_dir(body.get("project", ""))
     script_text, brackets = parse_broll_script((body.get("script") or "").strip())
     sections = _broll_sections_from(body.get("broll") or [], brackets)
+    _cl, _cl_msg = chart_line_section(script_text, body.get("chart_line"))
+    if _cl:
+        sections.append(_cl)
     if not sections:
         return JSONResponse({"success": False, "msg": "넣을 자료가 없어요 — 대본 [ ] 칸에 파일을 넣어주세요"})
     effect_dur = float(body.get("effect_dur") or 0)
@@ -6350,7 +6430,7 @@ async def apply_broll(request: Request):
                     fp = Path(f)
                     if fp.suffix.lower() in IMAGE_EXTS and fp.exists():
                         b_cut[it["bg"] == "cut_stroke"].append(fp)
-    logs: list[str] = []
+    logs: list[str] = [_cl_msg] if _cl_msg else []
     if b_cut[False] or b_cut[True]:
         loop = asyncio.get_event_loop()
         ok, msg = await loop.run_in_executor(None, ensure_rembg)

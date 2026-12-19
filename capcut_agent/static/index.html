@@ -259,6 +259,7 @@
     ::-webkit-scrollbar { width: 4px; }
     ::-webkit-scrollbar-track { background: transparent; }
     ::-webkit-scrollbar-thumb { background: var(--border); border-radius: 2px; }
+    @keyframes clIn { from { opacity: 0; transform: scale(.85); } to { opacity: 1; transform: scale(1); } }
   </style>
 </head>
 <body>
@@ -523,6 +524,16 @@
       </div>
       <div id="broll-box"></div>
       <div id="broll-unmatched"></div>
+
+      <!-- 차트 나열: [ ] 칸과 따로 — 대본 끝나는 타이밍(마지막 문장 ~ 영상 끝)에 넣은 개수대로 (사용자 요청 2026-12-19) -->
+      <div id="chart-line" style="margin-top:16px; border:1px solid #14532d; border-radius:var(--radius); padding:12px 14px; background:#07140c;">
+        <div style="font-size:13px; color:#86efac; font-weight:bold;">📊 차트 나열 — 대본 마지막 문장부터 영상 끝까지</div>
+        <div style="font-size:11px; color:var(--muted); margin:4px 0 10px; line-height:1.6;">
+          차트를 2~10개 넣으면 넣은 개수대로 자리를 자동으로 잡고, 순서대로 하나씩 나와요 (나중 차트가 위).
+          <b style="color:var(--text);">흐리게</b>를 켜면 캡컷에 흐린 차트 세트와 안 흐린 차트 세트가 둘 다 들어가요.
+        </div>
+        <div id="cl-box"></div>
+      </div>
 
       <!-- 컷편집할 때 자료도 같이 넣을지 (기본 끔: 컷편집 먼저 → 편집 끝난 프로젝트에 자료 넣기) -->
       <label style="display:flex; gap:6px; align-items:center; margin-top:14px; font-size:12px; color:var(--muted); cursor:pointer;">
@@ -962,7 +973,8 @@
     const unifyPlace = chk('unify-place', true);
 
     xhr.send(JSON.stringify({
-      script, broll: brollInCut ? brollPayload() : [], append_files: appendFiles, image_dur: imageDur,
+      script, broll: brollInCut ? brollPayload() : [], chart_line: brollInCut ? chartLinePayload() : null,
+      append_files: appendFiles, image_dur: imageDur,
       title, date: dateTxt, effect_dur: effDur,
       bg_files: [...bgFiles], stroke_size: strokeSize, unify_place: unifyPlace
     }));
@@ -1146,7 +1158,7 @@
   const MARK_KIND = {"'": 'image', '!': 'chart', ';': 'article', '?': 'video'};   // 서버 MARK_KIND 와 같게
   const MARK_OPTIONS = {
     "'": ['image_bottom', 'image_center'],
-    '!': ['chart_bottom', 'chart_center', 'chart_multi'],
+    '!': ['chart_bottom', 'chart_center'],
     ';': ['article_center', 'article_bottom'],
     '?': ['video_bottom', 'video_full'],
   };
@@ -1270,7 +1282,8 @@
 
   function placeSelect(bi, ii, cur, onch, allowed) {
     // allowed: 기호별 추천 자리 (없으면 전체). 지금 고른 자리는 목록에 없어도 보이게 남긴다
-    const opts = BROLL_PLACES.filter(([v]) => !onch || v !== 'chart_multi')
+    // '차트 여러 개'는 아래 '차트 나열' 칸으로 옮김 (예전에 골라 둔 칸에서만 보임)
+    const opts = BROLL_PLACES.filter(([v]) => v !== 'chart_multi' || (!onch && cur === 'chart_multi'))
       .filter(([v]) => !allowed || v === 'auto' || v === cur || allowed.includes(v))
       .map(([v, l]) => `<option value="${v}" ${cur === v ? 'selected' : ''}>${l}</option>`).join('');
     onch = onch || `brollPlace(${bi}, ${ii}, this.value)`;
@@ -1328,6 +1341,7 @@
 
   function drawBroll() {
     saveWorkSoon();
+    if (typeof drawChartLine === 'function' && !clAnimating()) drawChartLine(false);
     const scriptHasNums = /(^|\s)\d{1,3}\.\s/.test(document.getElementById('script-text').value);
     document.getElementById('broll-all').style.display = (brollModel.length || scriptHasNums || unmatched.length) ? 'block' : 'none';
     // 같은 번호가 두 번 나오면 같은 칸을 같이 써서 자료가 두 번 들어간다 → 알려준다
@@ -1440,6 +1454,122 @@
       <input type="checkbox" ${o.blur ? 'checked' : ''} onchange="setBlur(${o.id}, this.checked)" style="accent-color:var(--accent);" />흐리게</label>`;
   }
   function setBlur(id, v) { const o = objById.get(id); if (o) { o.blur = v; drawBroll(); } }
+
+
+  // ── 📊 차트 나열 (사용자 요청 2026-12-19) ───────────────────────
+  //   [ ] 칸과 따로, 대본 마지막 문장 ~ 영상 끝. 넣은 개수(2~10)대로 chartPlace 자동 배치.
+  //   개수별 차트 사이 간격(초, 0.01 단위) · 흐리게(켜면 흐린 세트 + 안 흐린 세트 둘 다)
+  const CL_MAX = 10, CL_GAP_DEFAULT = 0.33;
+  let chartLine = {files: [], blur: false, busy: 0};
+  let clGaps = {};
+  try { clGaps = JSON.parse(localStorage.getItem('chart-gaps') || '{}') || {}; } catch (e) { clGaps = {}; }
+  const clGap = n => { const v = parseFloat(clGaps[n]); return Number.isFinite(v) ? Math.min(5, Math.max(0, v)) : CL_GAP_DEFAULT; };
+  function clSetGap(n, v) {
+    const x = parseFloat(v);
+    if (Number.isFinite(x)) clGaps[n] = Math.round(Math.min(5, Math.max(0, x)) * 100) / 100;
+    try { localStorage.setItem('chart-gaps', JSON.stringify(clGaps)); } catch (e) {}
+    drawChartLine(false);
+  }
+  let clPlayUntil = 0;
+  const clAnimating = () => Date.now() < clPlayUntil;
+
+  function clPreviewHtml(W, blurred, playing) {
+    if (!SLOTS) return '<div style="font-size:11px; color:var(--muted);">미리보기 준비 중…</div>';
+    const C = SLOTS.canvas, f = W / C.w, H = Math.round(C.h * f);
+    const files = chartLine.files.slice(0, CL_MAX);
+    const lay = files.length >= 2 ? chartPlace(files.map(p => mediaSize(p) || [1080, 1490])) : [];
+    const gap = clGap(files.length);
+    const boxes = files.map((p, k) => {
+      const sz = mediaSize(p) || [1080, 1490], L = lay[k];
+      if (!L) return '';
+      const r = Math.min(C.w / sz[0], C.h / sz[1]);
+      const bw = sz[0] * r * L.scale, bh = sz[1] * r * L.scale;
+      const cx = C.w / 2 + L.x_px / 2, cy = C.h / 2 - L.y_px / 2;
+      const anim = playing ? `animation:clIn .18s ease-out ${(k * gap).toFixed(2)}s both;` : '';
+      return `<div style="position:absolute; left:${(cx - bw / 2) * f}px; top:${(cy - bh / 2) * f}px; width:${bw * f}px; height:${bh * f}px;
+                z-index:${k + 1}; ${anim} ${blurred ? `filter:blur(${Math.max(1, Math.round(W / 90))}px);` : ''}
+                background:url('/api/thumb?path=${encodeURIComponent(p)}') center/100% 100% no-repeat; outline:1px solid ${LANE_COLORS[k % LANE_COLORS.length]};">
+                <span style="position:absolute; left:0; top:0; background:${LANE_COLORS[k % LANE_COLORS.length]}; color:#000; font-size:${W > 150 ? 10 : 8}px; padding:0 3px; filter:none;">${k + 1}</span></div>`;
+    }).join('');
+    const subY = (C.h / 2 - subYNorm() * C.h / 2) * f;
+    return `<div style="position:relative; width:${W}px; height:${H}px; background:#1a1a1a; overflow:hidden; border:1px solid #333; border-radius:4px; flex-shrink:0;">
+        ${boxes}
+        <div style="position:absolute; left:12%; right:12%; top:${subY - 62 * f}px; height:${124 * f}px; z-index:99;
+             background:rgba(0,0,0,.82); outline:1px solid rgba(255,255,255,.6); color:#fff; font-size:10px;
+             display:flex; align-items:center; justify-content:center;">자막</div>
+        ${guideHtml(C, f, W)}
+      </div>`;
+  }
+
+  function drawChartLine(playing) {
+    const box = document.getElementById('cl-box'); if (!box) return;
+    const n = chartLine.files.length;
+    const warn = n === 1 ? '⚠ 차트 나열은 2개부터예요 (1개는 넣지 않아요)' : n > CL_MAX ? `⚠ ${CL_MAX}개까지만 들어가요` : '';
+    const files = chartLine.files.map((p, k) => `<div style="display:flex; align-items:center; gap:6px; margin-top:4px; font-size:11px;">
+        <strong style="color:${LANE_COLORS[k % LANE_COLORS.length]}; width:18px;">${k + 1}</strong>
+        <img src="/api/thumb?path=${encodeURIComponent(p)}" style="width:44px; height:30px; object-fit:cover; border-radius:3px; background:#222;" onerror="this.style.visibility='hidden'">
+        <span style="flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; color:var(--muted);">${escHtml(p.split(/[\\/]/).pop())}</span>
+        <button class="btn btn-ghost" style="padding:1px 6px; font-size:10px;" onclick="clMove(${k}, -1)" ${k ? '' : 'disabled'}>↑</button>
+        <button class="btn btn-ghost" style="padding:1px 6px; font-size:10px;" onclick="clMove(${k}, 1)" ${k < n - 1 ? '' : 'disabled'}>↓</button>
+        <button class="btn btn-ghost" style="padding:1px 6px; font-size:10px;" onclick="clRemove(${k})">✕</button></div>`).join('');
+    const gaps = [...Array(CL_MAX - 1)].map((_, i) => i + 2).map(k => `<label style="display:inline-flex; gap:3px; align-items:center; font-size:11px;
+        padding:3px 6px; border-radius:4px; ${k === Math.min(n, CL_MAX) ? 'background:#14532d; color:#fff;' : 'color:var(--muted);'}">${k}개
+        <input type="number" min="0" max="5" step="0.01" value="${clGap(k).toFixed(2)}" onchange="clSetGap(${k}, this.value)"
+          style="width:58px; background:#000; color:var(--text); border:1px solid var(--border); border-radius:4px; font-family:var(--mono); font-size:11px; padding:2px 4px;">초</label>`).join('');
+    const m = Math.min(n, CL_MAX), g = clGap(m);
+    const times = m >= 2 ? [...Array(m)].map((_, k) => `${k + 1}번 ${(k * g).toFixed(2)}초`).join(' · ') : '';
+    const pv = m >= 2 ? `<div style="display:flex; gap:12px; align-items:flex-start; flex-wrap:wrap; margin-top:10px;">
+        ${chartLine.blur ? `<div><div style="font-size:11px; color:#86efac; margin-bottom:4px;">흐리게 (위 줄)</div>${clPreviewHtml(200, true, playing)}</div>` : ''}
+        <div><div style="font-size:11px; color:#86efac; margin-bottom:4px;">${chartLine.blur ? '그대로 (아래 줄)' : '미리보기'}</div>${clPreviewHtml(200, false, playing)}</div>
+        <div style="font-size:11px; color:var(--muted); line-height:1.8; max-width:260px;">
+          <button class="btn btn-primary" style="padding:4px 12px; font-size:11px;" onclick="clPlay()">▶ 나오는 속도 미리보기</button><br>
+          차트 사이 간격 <b style="color:var(--text);">${g.toFixed(2)}초</b> (${m}개)<br>${times}<br>
+          마지막 차트는 시작 ${((m - 1) * g).toFixed(2)}초 뒤에 나와요. 끝은 다 같이(영상 끝).</div></div>` : '';
+    box.innerHTML = `
+      <div onclick="clPick()" ondragover="event.preventDefault(); this.style.borderColor='#86efac';" ondragleave="this.style.borderColor='';"
+           ondrop="clDrop(event)" style="border:1.5px dashed #166534; border-radius:var(--radius); padding:10px; text-align:center;
+           font-size:11px; color:#86efac; cursor:pointer;">${chartLine.busy ? `올리는 중... (${chartLine.busy}개)` : `차트 파일을 여기로 끌어다 놓기 · 클릭해서 고르기 (2~${CL_MAX}개, 놓은 순서대로)`}</div>
+      ${files}
+      ${warn ? `<div style="color:var(--warn); font-size:11px; margin-top:6px;">${warn}</div>` : ''}
+      <div style="display:flex; gap:14px; align-items:center; flex-wrap:wrap; margin-top:10px; font-size:12px;">
+        <label style="display:inline-flex; gap:5px; align-items:center; cursor:pointer;">
+          <input type="checkbox" ${chartLine.blur ? 'checked' : ''} onchange="chartLine.blur = this.checked; drawChartLine(false); saveWorkSoon()" style="accent-color:var(--accent);">흐리게</label>
+        ${n ? `<button class="btn btn-ghost" style="padding:2px 10px; font-size:11px;" onclick="chartLine.files = []; drawChartLine(false); saveWorkSoon()">전부 빼기</button>` : ''}
+      </div>
+      <div style="margin-top:8px; font-size:11px; color:var(--muted);">차트 사이 간격 (개수별, 0.01초 단위)</div>
+      <div style="display:flex; gap:4px; flex-wrap:wrap; margin-top:4px;">${gaps}</div>
+      ${pv}`;
+  }
+  function clMove(k, d) { const a = chartLine.files, j = k + d; if (j < 0 || j >= a.length) return; [a[k], a[j]] = [a[j], a[k]]; drawChartLine(false); saveWorkSoon(); }
+  function clRemove(k) { chartLine.files.splice(k, 1); drawChartLine(false); saveWorkSoon(); }
+  function clPlay() {
+    const m = Math.min(chartLine.files.length, CL_MAX);
+    clPlayUntil = Date.now() + ((m - 1) * clGap(m) + 0.4) * 1000;      // 재생 중에는 다시 그리지 않게
+    drawChartLine(false); requestAnimationFrame(() => drawChartLine(true));
+  }
+  async function clDrop(ev) {
+    ev.preventDefault(); ev.stopPropagation();
+    const files = (await droppedFiles(ev)).filter(f => isImg(f.name));
+    if (!files.length) { log('차트 나열에는 이미지 파일만 넣을 수 있어요', 'warn'); return; }
+    const paths = await uploadFiles(files, chartLine);
+    chartLine.files = chartLine.files.concat(paths).slice(0, CL_MAX);
+    drawChartLine(false); saveWorkSoon();
+  }
+  async function clPick() {
+    if (chartLine.busy) return;
+    try {
+      const data = await (await fetch('/api/browse-multi')).json();
+      if (data.error) log('파일 선택: ' + data.error, 'warn');
+      chartLine.files = chartLine.files.concat((data.files || []).filter(isImg)).slice(0, CL_MAX);
+      drawChartLine(false); saveWorkSoon();
+    } catch (e) { log('파일 선택 실패: ' + e.message, 'err'); }
+  }
+  function chartLinePayload() {
+    const files = chartLine.files.slice(0, CL_MAX);
+    if (files.length < 2) return null;
+    const gaps = {}; for (let k = 2; k <= CL_MAX; k++) gaps[k] = clGap(k);
+    return {files, blur: !!chartLine.blur, gaps};
+  }
 
   // ── 자리 미리보기: 캡컷과 같은 수치로 9:16 화면에 자료 위치·크기를 그린다 ──
   let SLOTS = null;
@@ -2147,6 +2277,7 @@
           nums: [...numState.values()].filter(o => o.files.length || (o.extras || []).length || o.place !== 'auto' || o.bg !== 'none' || o.custom || o.blur || o.clip).map(packObj),
           plain: plainSecs.map(packObj),
           unmatched,
+          chartLine: {files: chartLine.files, blur: !!chartLine.blur},
         }));
       } catch (e) {}
     }, 400);
@@ -2170,6 +2301,7 @@
     (d.nums || []).forEach(x => numState.set(x.no, unpackObj(x)));
     plainSecs = (d.plain || []).map(unpackObj);
     unmatched = d.unmatched || [];
+    if (d.chartLine) chartLine = {files: d.chartLine.files || [], blur: !!d.chartLine.blur, busy: 0};
     renderBroll(true);
     restoring = false;
     const n = brollModel.reduce((a, b) => a + b.items.filter(i => i.obj.files.length).length, 0);
@@ -2180,6 +2312,7 @@
     if (!confirm('영상 파일·대본·자료 칸을 모두 지우고 처음부터 할까요?\n(파일 자체는 지워지지 않아요)')) return;
     try { localStorage.removeItem(WORK_KEY); } catch (e) {}
     numState.clear(); plainSecs = []; unmatched = [];
+    chartLine = {files: [], blur: false, busy: 0};
     document.getElementById('script-text').value = '';
     // 넣어둔 영상 파일도 초기화
     videoPath = null;
@@ -2213,7 +2346,7 @@
   async function applyBroll() {
     const project = document.getElementById('cc-project').value;
     if (!project) { log('캡컷 프로젝트를 먼저 고르세요', 'warn'); return; }
-    if (!brollPayload().some(b => b.items.some(i => i.files.length || i.extras.length))) { log('넣을 자료가 없어요 — 대본 [ ] 칸에 파일을 넣어주세요', 'warn'); return; }
+    if (!brollPayload().some(b => b.items.some(i => i.files.length || i.extras.length)) && !chartLinePayload()) { log('넣을 자료가 없어요 — 대본 [ ] 칸이나 차트 나열에 파일을 넣어주세요', 'warn'); return; }
     const miss = missingBroll();
     if (!confirm(`'${project}' 프로젝트에 자료를 넣을까요?\n\n` +
         (miss.length ? `⚠ 아직 안 넣은 자료 ${miss.length}개: ${miss.join(', ')}\n   (다운 안 받은 자료 — 이 자리는 빈 채로 넣어요)\n\n` : '') +
@@ -2222,7 +2355,7 @@
     log(`'${project}'에 자료 넣는 중... (배경제거가 있으면 시간이 걸려요)`, 'info');
     try {
       const r = await (await fetch('/api/apply-broll', {method: 'POST', headers: {'Content-Type': 'application/json'},
-        body: JSON.stringify({project, script: document.getElementById('script-text').value, broll: brollPayload(),
+        body: JSON.stringify({project, script: document.getElementById('script-text').value, broll: brollPayload(), chart_line: chartLinePayload(),
           effect_dur: extrasOn() && chk('use-effects', true) ? num('effect-dur', 0.4) : 0,
           stroke_size: num('stroke-size', 15) / 100})})).json();
       if (!r.success) { log('⚠ ' + (r.msg || r.detail || '자료 넣기 실패'), 'warn'); return; }
@@ -2466,6 +2599,7 @@
   log('영상 파일 경로를 입력하거나 드래그하세요', 'info');
   log('자료 파일만 넣을 때는 경로를 비워둔 채 📁 파일 여러 개 선택 → 🎬 자료만으로 draft 생성', 'info');
   restoreWork();     // 지난 작업(대본·자료 칸) 불러오기
+  drawChartLine(false);
   loadProjects();    // 캡컷 프로젝트 목록
 </script>
 </body>
