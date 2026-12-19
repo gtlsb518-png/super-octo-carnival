@@ -3858,8 +3858,8 @@ def chart_multi_place(sizes: list[tuple[int, int]], canvas: dict | None = None) 
     if n == 0:
         return []
     rows_n = 2 if n <= 8 else 3
-    if n == 1:
-        rows_n = 1
+    if n <= 2:
+        rows_n = 1                          # 2개는 한 줄에 좌우로 나란히 (사용자 요청 2026-12-19)
     per = [n // rows_n + (1 if i < n % rows_n else 0) for i in range(rows_n)]
     cw = CHART_W                            # 첫 차트 43% 고정 (12개도 같은 크기)
     # 한 줄에 많으면 종목명이 보일 만큼 폭을 줄인다
@@ -3883,6 +3883,9 @@ def chart_multi_place(sizes: list[tuple[int, int]], canvas: dict | None = None) 
         lo, hi = CHART_ROW_SPANS[min(r, len(CHART_ROW_SPANS) - 1)]
         if k == 1:
             lefts = [lo]                       # 한 줄에 하나면 첫 자리(왼쪽 시작)에
+        elif n == 2:
+            # 2개는 겹치지 않게 좌우로 나란히 — 화면 가운데를 두고 20px 띄움 (청록 선 안)
+            lefts = [max(CHART_SAFE[0], W / 2 - 10 - cw), min(CHART_SAFE[1] - cw, W / 2 + 10)]
         else:
             step = (hi - cw - lo) / (k - 1)
             lefts = [lo + step * j for j in range(k)]
@@ -6410,7 +6413,8 @@ async def apply_broll(request: Request):
     if _cl:
         sections.append(_cl)
     if not sections:
-        return JSONResponse({"success": False, "msg": "넣을 자료가 없어요 — 대본 [ ] 칸에 파일을 넣어주세요"})
+        return JSONResponse({"success": False, "msg": _cl_msg.lstrip("⚠ ") if _cl_msg else
+                             "넣을 자료가 없어요 — 대본 [ ] 칸이나 차트 나열에 파일을 넣어주세요"})
     effect_dur = float(body.get("effect_dur") or 0)
     stroke_size = float(body.get("stroke_size") or 0.15)
     files = _project_draft_files(proj)

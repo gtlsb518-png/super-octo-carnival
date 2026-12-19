@@ -1628,7 +1628,7 @@
   function chartPlace(sizes) {
     const K = SLOTS.chart, W = SLOTS.canvas.w, H = SLOTS.canvas.h, n = sizes.length;
     if (!n) return [];
-    const rowsN = n === 1 ? 1 : (n <= 8 ? 2 : 3);
+    const rowsN = n <= 2 ? 1 : (n <= 8 ? 2 : 3);        // 2개는 한 줄에 좌우로 나란히 (서버와 같게)
     const per = [...Array(rowsN)].map((_, i) => Math.floor(n / rowsN) + (i < n % rowsN ? 1 : 0));
     let cw = K.w;
     per.forEach((k, r) => { const [lo, hi] = K.spans[r]; if (k > 1) cw = Math.min(cw, (hi - lo) - K.min_step * (k - 1)); });
@@ -1639,7 +1639,9 @@
     const out = []; let i = 0;
     per.forEach((k, r) => {
       const [lo, hi] = K.spans[Math.min(r, K.spans.length - 1)];
-      const lefts = k === 1 ? [lo] : [...Array(k)].map((_, j) => lo + (hi - cw - lo) / (k - 1) * j);
+      const lefts = k === 1 ? [lo]
+        : n === 2 ? [Math.max(K.safe[0], W / 2 - 10 - cw), Math.min(K.safe[1] - cw, W / 2 + 10)]   // 2개는 겹치지 않게 좌우로 (서버와 같게)
+        : [...Array(k)].map((_, j) => lo + (hi - cw - lo) / (k - 1) * j);
       lefts.forEach(left => {
         const [w, h] = sizes[i++];
         const rr = Math.min(W / w, H / h), fw = w * rr, fh = h * rr, sc = cw / fw;
