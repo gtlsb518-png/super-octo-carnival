@@ -844,6 +844,7 @@ def transcribe_clip_words(video_path: Path, start: float, end: float,
             if not tmp.exists() or tmp.stat().st_size < 1500:
                 return []
             source = str(tmp)
+        initial_prompt = initial_prompt.replace(MARK_WORD, "")
         kwargs = {"initial_prompt": initial_prompt[:700]} if initial_prompt.strip() else {}
         segs, _ = model.transcribe(
             source, language="ko", beam_size=1,
@@ -1205,6 +1206,7 @@ def _transcribe_array(audio, time_offset: float = 0.0, initial_prompt: str = "",
                       ns_thresh: float = 0.85, lp_thresh: float = -1.6) -> list[dict]:
     """numpy 오디오 배열을 인식해서 단어 목록(원본 시각 = time_offset 기준)을 반환."""
     model = get_whisper_model()
+    initial_prompt = initial_prompt.replace(MARK_WORD, "")
     kwargs = {"initial_prompt": initial_prompt[:700]} if initial_prompt.strip() else {}
     try:
         segs, _ = model.transcribe(
@@ -1524,6 +1526,8 @@ def align_clip_to_script(words: list[dict], script_words: list[str], script_norm
         """대본에만 있던 말을 채워 넣는다 (표시 구간은 이웃 단어에 붙임)."""
         nonlocal fixed
         for t in names:
+            if MARK_WORD in t:
+                continue                     # 찾기 표시 안 말은 채워 넣지 않는다 (말한 것만 자막에)
             sw = sanitize_word(t)
             if not sw:
                 continue
@@ -1538,8 +1542,11 @@ def align_clip_to_script(words: list[dict], script_words: list[str], script_norm
                     fixed += 1
                 out.append({**words[i1 + k], "word": sw})
         elif tag == "replace":
-            out.extend(_retime_words(words[i1:i2], win_words[j1:j2]))
-            fixed += (i2 - i1)
+            if any(MARK_WORD in t for t in win_words[j1:j2]):
+                out.extend(words[i1:i2])     # 찾기 표시 말로 바꿔 넣지 않고 들린 그대로
+            else:
+                out.extend(_retime_words(words[i1:i2], win_words[j1:j2]))
+                fixed += (i2 - i1)
         elif tag == "delete":
             out.extend(words[i1:i2])   # 애드립 → 그대로
         elif tag == "insert":          # 대본에만 있는 말 → 인식이 놓친 것으로 보고 채움
@@ -2527,7 +2534,8 @@ def _last_complete_takes(spoken, script_tokens, sent_of, aligned, aligned_word, 
             chosen.setdefault(sent_of[aligned_idx[i]], []).append(i)
     order = sorted(chosen)
     for k, sid in enumerate(order):
-        sj = sents[sid]
+        # 찾기 표시 안 말(검색기가 끼워 넣었을 수 있음)은 '끝까지 말했나' 셀 때 빼고 본다
+        sj = [j for j in sents[sid] if MARK_WORD not in script_original[j]] or sents[sid]
         B = len(sj)
         if B < 2:
             continue
@@ -2798,7 +2806,8 @@ def select_script_takes(keep_ranges, segments, script_text, head_trim=0.0, tail_
             _miss = list(range(prev_aligned + 1, aligned_idx[idx]))
             _refs = [r for r in unaligned_refs if r is not None and r[0] == ci]
             if prev_aligned >= 0 and 0 < len(_miss) <= 3 and len(_refs) == len(_miss) \
-                    and len(_refs) == len(unaligned_refs):
+                    and len(_refs) == len(unaligned_refs) \
+                    and not any(MARK_WORD in script_original[x] for x in _miss):   # 찾기 표시 말은 안 바꿔 넣음
                 for (_c, d), miss in zip(_refs, _miss):
                     d["word"] = script_original[miss]
                     d["aligned"] = True
@@ -2811,6 +2820,8 @@ def select_script_takes(keep_ranges, segments, script_text, head_trim=0.0, tail_
             if 0 < len(missing) <= 3:
                 already = sum(1 for uci in unaligned_since if uci == ci)
                 for miss in missing[already:]:
+                    if MARK_WORD in script_original[miss]:
+                        continue                  # 찾기 표시 안 말은 대본으로 채워 넣지 않는다 (말한 것만)
                     clip_words.setdefault(ci, []).append(
                         {"word": script_original[miss], "start": ws, "end": ws})
         if ok:
@@ -3952,6 +3963,11 @@ _BROLL_NUM_RE = re.compile(r"(?:^|(?<=\s))(\d{1,3})\.(?:\s+|$)")
 #  - ; ' 는 어디서든 (문장 여러 개에 걸칠 수 있음)
 #  - 나머지 기호는 앞이 줄 처음·띄어쓰기·괄호이고, 기호 바로 안쪽이 띄어쓰기가 아닐 때만
 #    → '틀렸을까? 그럼…'(물음표 뒤 띄어쓰기), '5,100.', '20%' 같은 보통 문장부호는 표시로 안 봄
+# 찾기 표시 안에 있던 말 앞에 붙이는 보이지 않는 표시 (사용자 2026-12-21: "기호 안 말은 자막에 넣지 마, 말한 건 살려")
+#  → 대본 맞춤에는 그대로 쓰되(컷편집·자료 자리), 대본 글자로 자막에 '채워 넣거나 바꿔 넣지'는 않는다.
+#    실제로 말한 건 들린 대로 자막에 나오고, 말 안 한 검색어(;제미나이; 등)는 절대 안 나온다.
+#    자막 글자 정리(_clean_word_marks·sanitize_word)에서 저절로 지워진다.
+MARK_WORD = "\u2063"
 _MARK_SYMS = '"!?*~#@^&|`'
 _SEARCH_MARK_RE = re.compile(
     r";([^;\n]+);|'([^'\n]+)'|" + "|".join(
@@ -4011,6 +4027,10 @@ def _strip_search_marks(t: str, solo: set[str] | frozenset = frozenset(),
     kws: list[str] = []
 
     def keep(m):
+        r = _keep(m)
+        return re.sub(r"(\S+)", MARK_WORD + r"\1", r) if r else r
+
+    def _keep(m):
         w = next(g for g in m.groups() if g is not None)
         kws.append(w.strip())
         # 앞뒤 문맥은 원래 대본 줄에서 본다 (괄호·번호로 잘린 조각만 보면 '13. !한국카본!,' 이 표시만 있는 줄로 보임)
@@ -4018,11 +4038,12 @@ def _strip_search_marks(t: str, solo: set[str] | frozenset = frozenset(),
         before = src[:a0].rsplit("\n", 1)[-1]
         after = src[a1:].split("\n", 1)[0]
         body = w.strip()
-        # ① 표시만 있는 줄 (자료 번호 '15.' 와 괄호는 빼고 본다)
-        line_rest = _BROLL_NUM_RE.sub("", " " + re.sub(r"[\[\]]", " ", before) + " ") + after
-        if not re.sub(r"[\s.,!?;:%'\"\[\]]", "", line_rest):
-            return ""
         single = not re.search(r"\s", body)
+        # ① 표시만 있는 줄 (자료 번호 '15.' 와 괄호는 빼고 본다) — 한 단어짜리 표시만
+        #    ('2. ;삼성전자가 실적을 크게 냈어;.' 처럼 문장 전체를 감싼 줄은 말한 문장이라 남긴다)
+        line_rest = _BROLL_NUM_RE.sub("", " " + re.sub(r"[\[\]]", " ", before) + " ") + after
+        if single and not re.sub(r"[\s.,!?;:%'\"\[\]]", "", line_rest):
+            return ""
         if single:
             glued = re.match(r"[가-힣A-Za-z0-9]+", after)
             if glued and glued.group(0) not in _MARK_PARTICLES:

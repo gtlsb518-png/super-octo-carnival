@@ -6,7 +6,7 @@ sys.path.insert(0, str(HERE.parent))
 import server as sv
 
 orig = (HERE / "data/조선주_원래대본.txt").read_text(encoding="utf-8")
-norm = lambda s: re.sub(r"['\"]", "", s).split()
+norm = lambda s: re.sub(r"['\"]", "", s.replace(sv.MARK_WORD, "")).split()
 for name in ("조선주_검색기대본.txt", "조선주_검색기대본_괄호.txt"):
     clean, br = sv.parse_broll_script((HERE / "data" / name).read_text(encoding="utf-8"))
     a, b = norm(clean), norm(orig)
@@ -23,8 +23,29 @@ assert clean[b15["span"][0]:b15["span"][1]].startswith("근데 구독자들한�
 
 # '60%' 같은 숫자 퍼센트는 찾기 표시가 아니다
 c, _ = sv.parse_broll_script("대장주들이 고점 대비 60% 가까이 토막이 났고 20% 올랐어.")
+c = c.replace(sv.MARK_WORD, "")
 assert c == "대장주들이 고점 대비 60% 가까이 토막이 났고 20% 올랐어.", c
 # 조사가 붙은 한 단어 표시는 말한 것 → 남긴다
 c, _ = sv.parse_broll_script("1. !한화오션!을 체크해. 2. ?기름값?이야.")
+c = c.replace(sv.MARK_WORD, "")
 assert c.split() == ["한화오션을", "체크해.", "기름값이야."], c
+# 찾기 표시 안 말은 대본으로 자막에 채워 넣지 않는다 (사용자 2026-12-21) — 말한 건 들린 대로
+def make(words):
+    t, ws = 0.0, []
+    for w in words:
+        ws.append({"word": w, "start": t, "end": t + 0.4}); t += 0.4
+    return [(0.0, t, 0, int(t * 1e6))], [{"start": 0.0, "end": t, "text": " ".join(words), "words": ws}]
+clean, _ = sv.parse_broll_script("오늘 1. ;제미나이; 기사 봤는데 진짜 대박이야.")
+k, segs = make(["오늘", "기사", "봤는데", "진짜", "대박이야"])
+nk, ns, st = sv.select_script_takes(k, segs, clean)
+txt = sv.strip_periods(" ".join(x["text"] for x in ns))
+assert "제미나이" not in txt and "기사 봤는데" in txt, txt
+chunks = sv.subtitle_chunks_for_timeline(segs, k, 12, clean) if hasattr(sv, "subtitle_chunks_for_timeline") else []
+assert not any("제미나이" in c["text"] for c in chunks), chunks
+# 말한 문장이 통째로 표시 안에 있어도 자막에 그대로 나온다
+clean, _ = sv.parse_broll_script("2. ;대통령이 페루에 갔는데, 거기서 손을 잡았;어.")
+k, segs = make(["대통령이", "페루에", "갔는데,", "거기서", "손을", "잡았어"])
+nk, ns, st = sv.select_script_takes(k, segs, clean)
+txt = sv.strip_periods(" ".join(x["text"] for x in ns))
+assert "대통령이 페루에 갔는데" in txt and "\u2063" not in txt, txt
 print("찾기 표시 테스트 통과")
