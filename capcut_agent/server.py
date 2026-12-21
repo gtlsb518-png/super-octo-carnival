@@ -1056,6 +1056,36 @@ def drop_odd_syllable_words(segments: list[dict], script_text: str = "") -> int:
     return n
 
 
+def collapse_doubled_words(segments: list[dict], script_text: str = "") -> int:
+    """
+    인식이 같은 말을 두 번 붙여 쓴 것을 하나로 (C4615: '셋째, 물류물류' → 사용자 완성본 '셋째, 물류').
+    대본에 그 말(A)은 있고 붙인 말(AA)은 없을 때만 — '빨리빨리' 같은 진짜 말은 건드리지 않는다.
+    반환: 고친 단어 수
+    """
+    toks = {_norm_token(w) for w in script_text.replace(MARK_WORD, "").split()}
+    if not toks:
+        return 0
+    # 원래 두 번 겹쳐 쓰는 말(첩어)은 그대로
+    keep_dbl = ("빨리", "하나", "차근", "반짝", "슬금", "야금", "꾸역", "조금", "따로", "가끔", "너무", "정말",
+                "진짜", "많이", "천천", "살금", "두근", "울긋", "알록", "오순", "도란", "소곤", "중얼", "주섬",
+                "흔들", "들썩", "출렁", "꿈틀", "부들", "벌벌", "덜덜", "엉금", "어슬", "기웃", "갈팡", "우물",
+                "싱글", "벙글", "생글", "방긋", "꼬박", "또박", "차곡", "구석", "조각", "마디", "사이", "군데")
+    def in_script(x):
+        return any(t == x or (t.startswith(x) and len(t) - len(x) <= 2) for t in toks)
+    n = 0
+    for seg in segments:
+        changed = False
+        for w in seg.get("words") or []:
+            m = re.match(r"^([가-힣A-Za-z0-9]{2,})\1([^가-힣A-Za-z0-9]*)$", w["word"])
+            if m and not m.group(1).startswith(keep_dbl) and in_script(_norm_token(m.group(1))) \
+                    and not in_script(_norm_token(m.group(1) * 2)):
+                w["word"] = m.group(1) + m.group(2)
+                changed = True; n += 1
+        if changed:
+            seg["text"] = " ".join(x["word"] for x in seg["words"])
+    return n
+
+
 _INNER_COMMA_RE = re.compile(r"(?<=[가-힣0-9A-Za-z]),(?=[가-힣A-Za-z])")
 
 
@@ -1624,6 +1654,8 @@ def _clean_word_marks(tok: str) -> str:
     lead = lead.group(0) if lead else ""
     body = body[len(lead):]                                            # 앞에 붙은 기호
     body = re.sub(r"[?!]", "", body)                                   # 중간 ? !
+    body = re.sub(r"(?<![\d%])%(?![\d])", "", body) if re.search(r"[가-힣A-Za-z]%|%[가-힣A-Za-z]", body) else body
+    #   숫자 없이 글자 사이에 낀 % 는 찾기 표시가 남은 것 ('로봇%을' → '로봇을', C4615). '60%의' '+3.7%' 는 그대로
     body = re.sub(r"(?<!\d)[,.]|[,.](?!\d)", "", body)               # 숫자 사이 아닌 , .
     keep = next((c for c in reversed(tail) if c in ",?!"), "")        # 끝 기호 하나만 (마침표는 빼기)
     if lead and keep and keep in lead:                                 # '!LG전자!' 처럼 양쪽 = 찾기 표시
@@ -1810,6 +1842,13 @@ _NUM_TOKEN_RE = re.compile(r"^[+\-]?\d")
 _NUM_UNITS = ("원", "달러", "엔", "위안", "개", "명", "주", "배", "층", "위",
               "년", "월", "일", "번", "초", "분", "시간", "퍼센트", "프로",
               "억", "만", "천", "조", "톤", "평", "건", "대", "회", "차")
+
+
+def _num_unit_pair(prev_word: str, next_word: str) -> bool:
+    """앞말이 숫자로 끝나고('82만' '9') 뒷말이 단위로 시작하면('원까지' '%') 한 수치."""
+    a = re.sub(r"[^0-9가-힣%]", "", prev_word.replace(MARK_WORD, ""))
+    b = re.sub(r"[^0-9가-힣%]", "", next_word.replace(MARK_WORD, ""))
+    return bool(re.search(r"\d[만천억조]?$", a)) and (b.startswith(_NUM_UNITS) or b.startswith("%"))
 
 
 def _is_number_token(word: str) -> bool:
@@ -2749,6 +2788,24 @@ def select_script_takes(keep_ranges, segments, script_text, head_trim=0.0, tail_
             r = backS[i - 1][j]
             i -= 1
             state = 1 if r == 1 else 0
+    # ── 클립을 넘어 다시 시작한 경우 (C4615 '9월' | '9월 9점 원만 뚫어주면') ──
+    # 짧은 클립(3단어 이하)을 통째로 짝지었는데 바로 다음 클립이 같은 말로 다시 시작하고 그 말은 짝이 없으면,
+    # 앞 클립은 말하다 끊은 엔지 → 짝을 뒤 클립으로 옮긴다 (사용자 완성본도 앞 '9월'을 잘라냄)
+    by_clip: dict[int, list[int]] = {}
+    for _i in range(n):
+        by_clip.setdefault(spoken[_i][1], []).append(_i)
+    _clips = sorted(by_clip)
+    for _a, _b in zip(_clips, _clips[1:]):
+        A, Bw = by_clip[_a], by_clip[_b]
+        if not (1 <= len(A) <= 3) or not all(aligned[x] for x in A) or len(Bw) <= len(A):
+            continue
+        if spoken[Bw[0]][2] - spoken[A[-1]][3] > 3.0:
+            continue
+        if all(spoken[A[k]][0] == spoken[Bw[k]][0] and not aligned[Bw[k]] for k in range(len(A))):
+            for k in range(len(A)):
+                x, y = A[k], Bw[k]
+                aligned[y], aligned_word[y], aligned_idx[y] = True, aligned_word[x], aligned_idx[x]
+                aligned[x], aligned_word[x], aligned_idx[x] = False, "", -1
     if last_complete:
         _last_complete_takes(spoken, script_tokens, sent_of, aligned, aligned_word, aligned_idx,
                              script_original, match_score)
@@ -2956,7 +3013,8 @@ def select_script_takes(keep_ranges, segments, script_text, head_trim=0.0, tail_
         if ws:
             parts, cur_ws, cur_start = [], [ws[0]], ks
             for prev_w, w in zip(ws, ws[1:]):
-                if w["start"] - prev_w["end"] > 0.6:
+                # 쉼에서 나누되, 숫자와 단위 사이('82만 | 원까지')는 나누지 않는다 — 자막이 '82만 / 원까지'로 갈라졌다 (C4615)
+                if w["start"] - prev_w["end"] > 0.6 and not _num_unit_pair(prev_w["word"], w["word"]):
                     parts.append((cur_start, prev_w["end"] + 0.1, cur_ws))
                     cur_start, cur_ws = max(ks, w["start"] - 0.1), []
                 cur_ws.append(w)
@@ -5868,6 +5926,9 @@ async def process_video(
                     yield f"data: {json.dumps({'step': 'asr', 'msg': msg_h})}\n\n"
 
                 n_odd = drop_odd_syllable_words(raw_subs, script_text)
+                n_dbl = collapse_doubled_words(raw_subs, script_text)
+                if n_dbl:
+                    yield f"data: {json.dumps({'step': 'asr', 'msg': f'두 번 붙어 인식된 말 {n_dbl}개 하나로 (물류물류 → 물류)'})}\n\n"
                 if n_odd:
                     yield f"data: {json.dumps({'step': 'asr', 'msg': f'이상한 글자 받아쓰기 제거 {n_odd}개 (걳·뻇 등)'})}\n\n"
                 n_rare = drop_rare_latin(raw_subs, {w.lower() for w in script_text.split()})
