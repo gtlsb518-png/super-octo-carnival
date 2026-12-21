@@ -2521,7 +2521,9 @@ def _last_complete_takes(spoken, script_tokens, sent_of, aligned, aligned_word, 
     "같은 문장 얘기할 때 먼저 끝까지 얘기하는지 들어서, 끝까지 얘기한 것 중 마지막 걸로").
     끝까지 = 대본 문장 첫 단어(못 알아들었으면 두 번째)부터 마지막 단어까지 순서대로,
              틀림(잘못 들음·군말·빠뜨림)은 문장 6단어당 1개까지, 한 덩어리로 말한 것.
-    찾는 범위 = 앞 문장으로 고른 말 뒤 ~ 다음 문장으로 고른 말 앞. 끝까지 말한 게 없으면 원래 고른 그대로.
+    찾는 범위 = 앞 문장으로 (새로) 고른 말 뒤 ~ 다음다음 문장으로 고른 말까지. 단 다음 문장의 마지막 완성 테이크보다
+             앞에서 시작한 것만 (사용자 2026-12-21 "엔지컷이랑 오케이컷 섞여": 두 문장을 같이 다시 찍으면 뒤 문장으로
+             고른 말이 앞 문장 찾는 범위를 막아 앞 문장만 옛 테이크에 남던 것). 끝까지 말한 게 없으면 원래 고른 그대로.
     실측(C4552 프로그램 원본 194클립 vs 손편집본 2종): 완성본 살린 비율 87→90~91%, 더 넣은 NG 10.6→7.8초.
     """
     n = len(spoken)
@@ -2533,47 +2535,62 @@ def _last_complete_takes(spoken, script_tokens, sent_of, aligned, aligned_word, 
         if aligned[i]:
             chosen.setdefault(sent_of[aligned_idx[i]], []).append(i)
     order = sorted(chosen)
-    for k, sid in enumerate(order):
-        # 찾기 표시 안 말(검색기가 끼워 넣었을 수 있음)은 '끝까지 말했나' 셀 때 빼고 본다
+
+    def renditions(sid, lo, hi):
+        """sid 문장을 끝까지 말한 테이크들 [(시작, 짝 목록, 틀림)] (같은 클립 안 늦은 시작은 틀림이 적을 때만)"""
         sj = [j for j in sents[sid] if MARK_WORD not in script_original[j]] or sents[sid]
         B = len(sj)
+        out = []
         if B < 2:
-            continue
-        lo = max(chosen[order[k - 1]]) + 1 if k > 0 else 0
-        hi = min(chosen[order[k + 1]]) if k + 1 < len(order) else n
-        best, best_err = None, 99
+            return out, sj
         for p in range(lo, hi):
-            # 문장 첫 단어(또는 두 번째)부터 시작
             first_ok = match_score(spoken[p][0], script_tokens[sj[0]]) > 0
-            # 첫 단어를 못 알아들은 경우만 두 번째 단어부터 (바로 앞이 첫 단어면 거기서 시작한 것)
             if not (first_ok or (B > 2 and match_score(spoken[p][0], script_tokens[sj[1]]) > 0
                                  and not (p > lo and match_score(spoken[p - 1][0], script_tokens[sj[0]]) > 0))):
                 continue
-            x, y = p, 0 if match_score(spoken[p][0], script_tokens[sj[0]]) > 0 else 1
+            x, y = p, 0 if first_ok else 1
             pairs, miss, extra = [], y, 0
             while y < B and x < hi:
                 if x + 1 < hi and match_score(spoken[x][0], script_tokens[sj[y]]) < 2 and \
                         match_score(spoken[x + 1][0], script_tokens[sj[y]]) == 2:
-                    extra += 1; x += 1                          # '배당 | 배당수익률도' 처럼 다시 시작한 조각
+                    extra += 1; x += 1
                 elif match_score(spoken[x][0], script_tokens[sj[y]]) > 0:
                     pairs.append((x, sj[y])); x += 1; y += 1
                 elif y + 1 < B and x + 1 < hi and match_score(spoken[x + 1][0], script_tokens[sj[y + 1]]) > 0:
-                    miss += 1; x += 1; y += 1                  # 잘못 들음 (바꿔치기)
+                    miss += 1; x += 1; y += 1
                 elif x + 1 < hi and match_score(spoken[x + 1][0], script_tokens[sj[y]]) > 0:
-                    extra += 1; x += 1                          # 군말 하나
+                    extra += 1; x += 1
                 elif y + 1 < B and match_score(spoken[x][0], script_tokens[sj[y + 1]]) > 0:
-                    miss += 1; y += 1                           # 대본 단어 하나 빠뜨림
+                    miss += 1; y += 1
                 else:
                     break
                 if miss + extra > max(1, B // 6):
                     break
-            if y >= B and miss + extra <= max(1, B // 6) and \
+            if y >= B and miss + extra <= max(1, B // 6) and pairs and \
                     spoken[pairs[-1][0]][3] - spoken[pairs[0][0]][2] < 1.5 + 0.7 * B:
-                # 끝까지 말함 → 뒤의 것일수록 덮어씀. 단 같은 클립 안에서 더 늦게 시작하는 건
-                # 틀림이 더 적을 때만 (같은 테이크를 중간부터 다시 센 것일 수 있음)
-                if not (best and spoken[p][1] == spoken[best[0][0]][1] and miss + extra >= best_err):
-                    best, best_err = pairs, miss + extra
+                e = miss + extra
+                if out and spoken[p][1] == spoken[out[-1][1][0][0]][1]:
+                    if e < out[-1][2]:
+                        out[-1] = (p, pairs, e)
+                    continue
+                out.append((p, pairs, e))
+        return out, sj
+
+    prev_end = 0
+    for k, sid in enumerate(order):
+        lo = prev_end
+        # 찾는 범위: 다음다음 문장으로 고른 말까지 (두 문장을 같이 다시 찍은 경우도 뒤 테이크를 보게)
+        hi = max(chosen[order[k + 2]]) + 1 if k + 2 < len(order) else n
+        hi = max(hi, lo + 1)
+        cands, sj = renditions(sid, lo, hi)
+        if k + 1 < len(order) and cands:
+            nxt, _ = renditions(order[k + 1], lo, hi)
+            if nxt:
+                limit = nxt[-1][0]            # 다음 문장의 마지막 완성 테이크보다 앞에서 시작한 것만
+                cands = [c for c in cands if c[0] < limit] or cands[:1]
+        best = cands[-1][1] if cands else None
         if not best:
+            prev_end = max([lo] + [i + 1 for i in chosen[sid] if i >= lo])
             continue
         # 빼고 센 찾기 표시 안 말도, 그 테이크 안 제자리에서 들렸으면 같이 짝짓는다
         # (안 그러면 '!삼성전자!가 실적을…' 의 '삼성전자가' 가 짝 없는 말이 돼 자막에서 빠졌다 — 2026-12-21 점검)
@@ -2596,6 +2613,7 @@ def _last_complete_takes(spoken, script_tokens, sent_of, aligned, aligned_word, 
         for i, j in best:
             aligned[i] = True; aligned_word[i] = script_original[j]; aligned_idx[i] = j
         chosen[sid] = [i for i, _ in best]
+        prev_end = max(i for i, _ in best) + 1
 
 
 def select_script_takes(keep_ranges, segments, script_text, head_trim=0.0, tail_trim=0.0,
