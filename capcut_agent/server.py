@@ -2559,7 +2559,10 @@ def _last_complete_takes(spoken, script_tokens, sent_of, aligned, aligned_word, 
     문장마다 '끝까지 말한' 테이크 중 마지막 것을 쓴다 (사용자 제안 2026-12-18:
     "같은 문장 얘기할 때 먼저 끝까지 얘기하는지 들어서, 끝까지 얘기한 것 중 마지막 걸로").
     끝까지 = 대본 문장 첫 단어(못 알아들었으면 두 번째)부터 마지막 단어까지 순서대로,
-             틀림(잘못 들음·군말·빠뜨림)은 문장 6단어당 1개까지, 한 덩어리로 말한 것.
+             틀림(잘못 들음·군말·빠뜨림)은 문장 3단어당 1개까지, 5단어 이상이면 끝 1단어 빠져도 됨, 한 덩어리로 말한 것.
+             끝까지 말한 게 하나도 없으면 70% 이상 말한 것 중 마지막 (사용자 2026-12-21 '뒷테이크가 와야 해':
+             인식이 몇 단어 틀리면 '끝까지'로 못 보고 처음 고른 앞 테이크가 남던 것. C4552 인식 오류 10~20% 흉내 시험에서
+             섞인 엔지 10.5→5.0초(10%), 16.8→7.4초(15%), 오류 0% 는 그대로)
     찾는 범위 = 앞 문장으로 (새로) 고른 말 뒤 ~ 다음다음 문장으로 고른 말까지. 단 다음 문장의 마지막 완성 테이크보다
              앞에서 시작한 것만 (사용자 2026-12-21 "엔지컷이랑 오케이컷 섞여": 두 문장을 같이 다시 찍으면 뒤 문장으로
              고른 말이 앞 문장 찾는 범위를 막아 앞 문장만 옛 테이크에 남던 것). 끝까지 말한 게 없으면 원래 고른 그대로.
@@ -2575,7 +2578,7 @@ def _last_complete_takes(spoken, script_tokens, sent_of, aligned, aligned_word, 
             chosen.setdefault(sent_of[aligned_idx[i]], []).append(i)
     order = sorted(chosen)
 
-    def renditions(sid, lo, hi):
+    def renditions(sid, lo, hi, relax=False):
         """sid 문장을 끝까지 말한 테이크들 [(시작, 짝 목록, 틀림)] (같은 클립 안 늦은 시작은 틀림이 적을 때만)"""
         sj = [j for j in sents[sid] if MARK_WORD not in script_original[j]] or sents[sid]
         B = len(sj)
@@ -2603,9 +2606,10 @@ def _last_complete_takes(spoken, script_tokens, sent_of, aligned, aligned_word, 
                     miss += 1; y += 1
                 else:
                     break
-                if miss + extra > max(1, B // 6):
+                if miss + extra > max(1, B // 3):
                     break
-            if y >= B and miss + extra <= max(1, B // 6) and pairs and \
+            if (y >= B or (B >= 5 and y >= B - 1) or (relax and y >= max(3, int(B * 0.7 + 0.999)))) \
+                    and miss + extra <= max(1, B // 3) and pairs and \
                     spoken[pairs[-1][0]][3] - spoken[pairs[0][0]][2] < 1.5 + 0.7 * B:
                 e = miss + extra
                 if out and spoken[p][1] == spoken[out[-1][1][0][0]][1]:
@@ -2622,6 +2626,8 @@ def _last_complete_takes(spoken, script_tokens, sent_of, aligned, aligned_word, 
         hi = max(chosen[order[k + 2]]) + 1 if k + 2 < len(order) else n
         hi = max(hi, lo + 1)
         cands, sj = renditions(sid, lo, hi)
+        if not cands:
+            cands, sj = renditions(sid, lo, hi, relax=True)      # 끝까지 말한 게 없으면 거의 다(70%) 말한 것 중 마지막
         if k + 1 < len(order) and cands:
             nxt, _ = renditions(order[k + 1], lo, hi)
             if nxt:
