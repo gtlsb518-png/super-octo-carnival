@@ -2575,6 +2575,22 @@ def _last_complete_takes(spoken, script_tokens, sent_of, aligned, aligned_word, 
                     best, best_err = pairs, miss + extra
         if not best:
             continue
+        # 빼고 센 찾기 표시 안 말도, 그 테이크 안 제자리에서 들렸으면 같이 짝짓는다
+        # (안 그러면 '!삼성전자!가 실적을…' 의 '삼성전자가' 가 짝 없는 말이 돼 자막에서 빠졌다 — 2026-12-21 점검)
+        if len(sj) < len(sents[sid]):
+            got = dict((j, i) for i, j in best)
+            used = {i for i, _ in best}
+            for j in sents[sid]:
+                if j in got:
+                    continue
+                prv = max((got[jj] for jj in got if jj < j), default=None)
+                nxt = min((got[jj] for jj in got if jj > j), default=None)
+                a0 = prv + 1 if prv is not None else max(lo, (nxt or 0) - 3)
+                a1 = nxt if nxt is not None else min(hi, (prv or 0) + 4)
+                for x in range(a0, a1):
+                    if x not in used and match_score(spoken[x][0], script_tokens[j]) > 0:
+                        got[j] = x; used.add(x); break
+            best = sorted(((i, j) for j, i in got.items()), key=lambda t: t[0])
         for i in chosen[sid]:
             aligned[i] = False; aligned_word[i] = ""; aligned_idx[i] = -1
         for i, j in best:
@@ -4028,6 +4044,10 @@ def _strip_search_marks(t: str, solo: set[str] | frozenset = frozenset(),
 
     def keep(m):
         r = _keep(m)
+        # ;말;(기사 표시) 안 말은 대본 그대로 자막에 쓴다 (사용자 2026-12-21: ";제미나이; 이 기호는 살려줘")
+        sym = _MARK_SYM_ORDER[next(i for i, g in enumerate(m.groups()) if g is not None)]
+        if sym == ";":
+            return r
         return re.sub(r"(\S+)", MARK_WORD + r"\1", r) if r else r
 
     def _keep(m):

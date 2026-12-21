@@ -35,7 +35,7 @@ def make(words):
     for w in words:
         ws.append({"word": w, "start": t, "end": t + 0.4}); t += 0.4
     return [(0.0, t, 0, int(t * 1e6))], [{"start": 0.0, "end": t, "text": " ".join(words), "words": ws}]
-clean, _ = sv.parse_broll_script("오늘 1. ;제미나이; 기사 봤는데 진짜 대박이야.")
+clean, _ = sv.parse_broll_script("오늘 1. !제미나이! 기사 봤는데 진짜 대박이야.")
 k, segs = make(["오늘", "기사", "봤는데", "진짜", "대박이야"])
 nk, ns, st = sv.select_script_takes(k, segs, clean)
 txt = sv.strip_periods(" ".join(x["text"] for x in ns))
@@ -48,4 +48,18 @@ k, segs = make(["대통령이", "페루에", "갔는데,", "거기서", "손을"
 nk, ns, st = sv.select_script_takes(k, segs, clean)
 txt = sv.strip_periods(" ".join(x["text"] for x in ns))
 assert "대통령이 페루에 갔는데" in txt and "\u2063" not in txt, txt
+# 표시 뒤에 조사가 붙어 말한 것('!삼성전자!가')도 자막에 남는다 (2026-12-21 점검에서 빠지던 것)
+clean, _ = sv.parse_broll_script("[1. !삼성전자!가 실적을 크게 냈어.]")
+k, segs = make(["삼성전자가", "실적을", "크게", "냈어"])
+nk, ns, st = sv.select_script_takes(k, segs, clean)
+txt = sv.strip_periods(" ".join(x["text"] for x in ns))
+assert txt.startswith("삼성전자가"), txt
+
+# ;말;(기사 표시)은 살린다 — 대본 그대로 자막에 (빠진 말도 채워 넣음)
+clean, _ = sv.parse_broll_script("오늘 1. ;제미나이; 기사 봤는데 진짜 대박이야.")
+assert sv.MARK_WORD not in clean, repr(clean)
+k, segs = make(["오늘", "기사", "봤는데", "진짜", "대박이야"])
+nk, ns, st = sv.select_script_takes(k, segs, clean)
+txt = sv.strip_periods(" ".join(x["text"] for x in ns))
+assert "제미나이" in txt, txt
 print("찾기 표시 테스트 통과")
