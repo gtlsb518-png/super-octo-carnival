@@ -4066,7 +4066,7 @@ _BROLL_NUM_RE = re.compile(r"(?:^|(?<=\s))(\d{1,3})\.(?:\s+|$)")
 #    실제로 말한 건 들린 대로 자막에 나오고, 말 안 한 검색어(;제미나이; 등)는 절대 안 나온다.
 #    자막 글자 정리(_clean_word_marks·sanitize_word)에서 저절로 지워진다.
 MARK_WORD = "\u2063"
-_MARK_SYMS = '"!?*~#@^&|`'
+_MARK_SYMS = '"!?*~#@^&|`$'
 _SEARCH_MARK_RE = re.compile(
     r";([^;\n]+);|'([^'\n]+)'|" + "|".join(
         r"(?<![^\s\[(])" + re.escape(c) + r"(?=\S)([^" + re.escape(c) + r"\n]*?\S)" + re.escape(c)
@@ -4094,6 +4094,11 @@ _MARK_PARTICLES = {
     "로", "으로", "든", "이든", "라는", "이라는", "인데", "야", "이야", "고", "이고", "까지", "부터",
     "처럼", "보다", "어", "아", "요", "께", "한테", "이라", "라", "이나", "나", "죠", "지",
 }
+
+
+_KEEP_MARK_SYMS = {";", "$", "@", "%"}       # 안 말을 자막에 그대로 쓰는 찾기 표시 (나머지 기호는 끼워 넣은 검색어로 봄)
+# 짝 없이 남은 특수기호가 낀 말('로봇%을', '#태그', 'a*b') — 자막에 대본 글자로 넣지 않는다
+_ODD_WORD_RE = re.compile(r"(?<!\S)(?!" + "\u2063" + r")(\S*(?:[#*~^&|`@$]|[가-힣A-Za-z]%[가-힣A-Za-z])\S*)")
 
 
 def _solo_mark_words(raw: str) -> set[str]:
@@ -4126,9 +4131,9 @@ def _strip_search_marks(t: str, solo: set[str] | frozenset = frozenset(),
 
     def keep(m):
         r = _keep(m)
-        # ;말;(기사 표시) 안 말은 대본 그대로 자막에 쓴다 (사용자 2026-12-21: ";제미나이; 이 기호는 살려줘")
+        # ;말; $말$ @말@ %말% 안 말은 대본 그대로 자막에 쓴다 — 기호만 빼고 (사용자 2026-12-21)
         sym = _MARK_SYM_ORDER[next(i for i, g in enumerate(m.groups()) if g is not None)]
-        if sym == ";":
+        if sym in _KEEP_MARK_SYMS:
             return r
         return re.sub(r"(\S+)", MARK_WORD + r"\1", r) if r else r
 
@@ -4167,7 +4172,9 @@ def _strip_search_marks(t: str, solo: set[str] | frozenset = frozenset(),
         if solo and _norm_token(first) in solo and len(body.split()) >= 2:
             return w.replace(first, "", 1).lstrip()                  # ⑤
         return w
-    return _SEARCH_MARK_RE.sub(keep, t), kws
+    out = _SEARCH_MARK_RE.sub(keep, t)
+    out = _ODD_WORD_RE.sub(lambda mm: MARK_WORD + mm.group(1), out)
+    return out, kws
 
 
 def parse_broll_script(raw: str) -> tuple[str, list[dict]]:

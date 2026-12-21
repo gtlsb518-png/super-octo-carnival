@@ -62,4 +62,11 @@ k, segs = make(["오늘", "기사", "봤는데", "진짜", "대박이야"])
 nk, ns, st = sv.select_script_takes(k, segs, clean)
 txt = sv.strip_periods(" ".join(x["text"] for x in ns))
 assert "제미나이" in txt, txt
+# ; $ @ % 표시는 기호만 빼고 말은 대본 그대로, 나머지 기호·특수문자 낀 말은 자막에 끼워 넣지 않음 (사용자 2026-12-21)
+c, br = sv.parse_broll_script("[1. ;삼성전자 실적이 좋아;.] [2. $HD현대, 잠수함$ 수출이야.] [3. @코스피 반등@이야.] [4. %AI 반도체%가 핵심.]")
+assert sv.MARK_WORD not in c and c.split() == "삼성전자 실적이 좋아. HD현대, 잠수함 수출이야. 코스피 반등이야. AI 반도체가 핵심.".split(), repr(c)
+assert [it["no"] for b in br for it in b["items"]] == [1, 2, 3, 4]
+c, _ = sv.parse_broll_script("5. !코스피!가 올랐어. 로봇%을 만드는 #태그 회사. 60%의 3.7% +26% 1,300억")
+marked = [w for w in c.split() if sv.MARK_WORD in w]
+assert [w.replace(sv.MARK_WORD, "") for w in marked] == ["코스피가", "로봇%을", "#태그"], marked
 print("찾기 표시 테스트 통과")
