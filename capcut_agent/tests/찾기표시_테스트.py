@@ -7,12 +7,22 @@ import server as sv
 
 orig = (HERE / "data/조선주_원래대본.txt").read_text(encoding="utf-8")
 norm = lambda s: re.sub(r"['\"]", "", s.replace(sv.MARK_WORD, "")).split()
+# (2026-12-21 규칙) ; $ @ % 표시 안 말은 대본 그대로, 나머지 표시('말' ?말? !말!)는 자막용 대본에서 아예 뺀다
+#  → 자막용 대본 = 원래 대본에서 그 표시 말(+붙은 조사)만 빠진 것
+DROPPED = {"배가", "한화오션을", "가스선.", "삼성중공업이랑,", "탱크를", "한국카본,", "동성화인텍을", "군함이든", "가스선이든,"}
 for name in ("조선주_검색기대본.txt", "조선주_검색기대본_괄호.txt"):
     clean, br = sv.parse_broll_script((HERE / "data" / name).read_text(encoding="utf-8"))
-    a, b = norm(clean), norm(orig)
+    a = [w for w in norm(clean) if re.sub(r"[.,?!]", "", w)]
+    b, left = [], {}
+    for w in norm(orig):                       # 표시 말은 대본에 한 번씩만 (같은 말이 표시 없이 또 나오면 남김)
+        if w in DROPPED and w not in left:
+            left[w] = 1; continue
+        b.append(w)
     diff = [(op, a[i1:i2], b[j1:j2]) for op, i1, i2, j1, j2 in
             difflib.SequenceMatcher(None, a, b, autojunk=False).get_opcodes() if op != "equal"]
     assert not diff, (name, diff)
+    for kw in ("액화질소", "세계지도", "lng", "한화엔진s", "코스피"):
+        assert kw not in clean, (name, kw)
     if br:
         assert sorted(it["no"] for x in br for it in x["items"] if it["no"] is not None) == list(range(1, 23)), name
 
@@ -28,7 +38,7 @@ assert c == "대장주들이 고점 대비 60% 가까이 토막이 났고 20% �
 # 조사가 붙은 한 단어 표시는 말한 것 → 남긴다
 c, _ = sv.parse_broll_script("1. !한화오션!을 체크해. 2. ?기름값?이야.")
 c = c.replace(sv.MARK_WORD, "")
-assert c.split() == ["한화오션을", "체크해.", "기름값이야."], c
+assert c.split() == ["체크해.", "."], c          # 자료용 표시 말(+조사)은 자막용 대본에서 뺌
 # 찾기 표시 안 말은 대본으로 자막에 채워 넣지 않는다 (사용자 2026-12-21) — 말한 건 들린 대로
 def make(words):
     t, ws = 0.0, []
@@ -67,6 +77,7 @@ c, br = sv.parse_broll_script("[1. ;삼성전자 실적이 좋아;.] [2. $HD현�
 assert sv.MARK_WORD not in c and c.split() == "삼성전자 실적이 좋아. HD현대, 잠수함 수출이야. 코스피 반등이야. AI 반도체가 핵심.".split(), repr(c)
 assert [it["no"] for b in br for it in b["items"]] == [1, 2, 3, 4]
 c, _ = sv.parse_broll_script("5. !코스피!가 올랐어. 로봇%을 만드는 #태그 회사. 60%의 3.7% +26% 1,300억")
+assert "코스피" not in c, c
 marked = [w for w in c.split() if sv.MARK_WORD in w]
-assert [w.replace(sv.MARK_WORD, "") for w in marked] == ["코스피가", "로봇%을", "#태그"], marked
+assert [w.replace(sv.MARK_WORD, "") for w in marked] == ["로봇%을", "#태그"], marked
 print("찾기 표시 테스트 통과")

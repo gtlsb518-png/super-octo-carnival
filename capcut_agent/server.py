@@ -4135,7 +4135,11 @@ def _strip_search_marks(t: str, solo: set[str] | frozenset = frozenset(),
         sym = _MARK_SYM_ORDER[next(i for i, g in enumerate(m.groups()) if g is not None)]
         if sym in _KEEP_MARK_SYMS:
             return r
-        return re.sub(r"(\S+)", MARK_WORD + r"\1", r) if r else r
+        # '단어' ?영상? !차트! 같은 나머지 표시 = 자료 찾기용 → 자막용 대본에서는 아예 뺀다 (사용자 2026-12-21:
+        #  "자료 넣을 때만 인식하고 자막에는 쓰지마"). 자료 번호·종류(kws, sym)는 위에서 이미 기록.
+        #  실제로 말했으면 그 소리는 인식된 대로 자막에 나온다 (소리까지 지우지는 않음).
+        #  뒤에 붙은 조사('!코스피!가')도 같이 뺀다 — '가'만 남으면 '코스피가'가 대본 '가'로 바뀌어 자막에 '가'만 나온다.
+        return "\u2064"
 
     def _keep(m):
         w = next(g for g in m.groups() if g is not None)
@@ -4173,6 +4177,10 @@ def _strip_search_marks(t: str, solo: set[str] | frozenset = frozenset(),
             return w.replace(first, "", 1).lstrip()                  # ⑤
         return w
     out = _SEARCH_MARK_RE.sub(keep, t)
+    # 뺀 표시 + 바로 붙은 조사('!코스피!가')는 같이 뺀다. 조사가 아닌 말('?액화질소?영하' 의 '영하')은 남긴다
+    out = re.sub("\u2064([^\\s.,?!]*)",
+                 lambda mm: "" if (not mm.group(1) or mm.group(1) in _MARK_PARTICLES) else mm.group(1), out)
+    out = re.sub(r"(?<=\S) {2,}", " ", out)
     out = _ODD_WORD_RE.sub(lambda mm: MARK_WORD + mm.group(1), out)
     return out, kws
 
