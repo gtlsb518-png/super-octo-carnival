@@ -5584,7 +5584,9 @@ def build_sequence_draft(
 
 @app.get("/")
 async def index():
-    return FileResponse(STATIC_DIR / "index.html")
+    # 새 버전으로 덮어써도 브라우저가 예전 화면을 기억해 보여주지 않게 (사용자 보고 2026-12-21: '차트 나열 없네')
+    return FileResponse(STATIC_DIR / "index.html",
+                        headers={"Cache-Control": "no-store, must-revalidate", "Pragma": "no-cache"})
 
 
 @app.post("/api/process")
@@ -6734,7 +6736,7 @@ if __name__ == "__main__":
         threading.Thread(target=_open, daemon=True).start()
 
         print("=" * 52)
-        print("  CapCut Agent 실행 중 (NG 테이크 정리 v31 · 자료 보존 완성)")
+        print("  CapCut Agent 실행 중 (2026-12-21 · 차트 나열·복합 클립 판)")
         print(f"  브라우저에서 접속: {url}")
         print("  종료: 이 창에서 Ctrl+C")
         print("=" * 52, flush=True)
