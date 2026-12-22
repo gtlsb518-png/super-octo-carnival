@@ -61,7 +61,7 @@ assert "대통령이 페루에 갔는데" in txt and "\u2063" not in txt, txt
 # 표시 뒤에 조사가 붙어 말한 것('!삼성전자!가')도 자막에 남는다 (2026-12-21 점검에서 빠지던 것)
 clean, _ = sv.parse_broll_script("[1. !삼성전자!가 실적을 크게 냈어.]")
 k, segs = make(["삼성전자가", "실적을", "크게", "냈어"])
-nk, ns, st = sv.select_script_takes(k, segs, clean)
+nk, ns, st = sv.select_script_takes(k, segs, clean, marked_script=sv.parse_broll_script("[1. !삼성전자!가 실적을 크게 냈어.]", marks=True)[0])
 txt = sv.strip_periods(" ".join(x["text"] for x in ns))
 assert txt.startswith("삼성전자가"), txt
 

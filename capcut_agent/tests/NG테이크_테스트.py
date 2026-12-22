@@ -151,4 +151,25 @@ keep, segs = make([(0.0, [("그래서", .4), ("지금", .4), ("주목해", .5)])
 nk, ns, st = sv.select_script_takes(keep, segs, "그래서 지금 주목해 주가가 반토막 났어")
 assert not any(a < 1.9 - 0.01 and b > 1.6 + 0.01 for a, b, *_ in nk), nk
 assert "주가 주가가" not in " ".join(s["text"] for s in ns), ns
+# ── 2026-12-22 (C4623) 문장 통째로 마지막 테이크 · 표시 안 이름 ──
+W = lambda s, d=.35: [(w, d) for w in s.split()]
+RAW = "첫째, '원자로' 방금 말한 !두산에너빌리티!야.\n배관을 잇는 부품을 만드는 !태광!에 밑줄 쳐."
+def pick(raw, clips):
+    k, s = make(clips)
+    return sv.select_script_takes(k, s, sv.parse_broll_script(raw)[0], marked_script=sv.parse_broll_script(raw, marks=True)[0])
+# 실제로 말한 이름은 잘못 들렸어도 영상·자막에 남는다
+nk, ns, st = pick(RAW, [(0.0, W("첫째 원자로")), (2.0, W("방금 말한 두산 에너빌리티야")), (5.0, W("배관을 잇는 부품을 만드는 해강의 밑줄쳐"))])
+txt = " ".join(s["text"] for s in ns)
+assert all(x in txt for x in ("원자로", "두산에너빌리티야", "태광에 밑줄 쳐")) and "해강" not in txt, txt
+assert abs(sum(b - a for a, b, *_ in nk) - 4.2) < 0.2, nk
+# 안 말한 검색어는 자막에 안 나온다
+nk, ns, st = pick(RAW, [(0.0, W("첫째 방금 말한 회사야")), (5.0, W("배관을 잇는 부품을 만드는 해강의 밑줄쳐"))])
+assert "원자로" not in " ".join(s["text"] for s in ns), ns
+# 두 번 다 끝까지 말했으면 뒤엣것 하나만, 반만 말한 뒤 테이크는 안 씀
+LINE = "아마존이 고른 원전의 심장을 만들지."
+nk, ns, st = pick(LINE, [(0.0, W(LINE)), (3.0, W(LINE)), (6.0, W("아마존이 고른"))])
+assert len(nk) == 1 and abs(nk[0][0] - 3.0) < 0.05, nk
+# 다른 숫자가 앞에 있으면 금액을 합치지 않는다
+m = sv.format_money_tokens([{"word": w} for w in ("45", "4만", "5천", "원에서")])
+assert [x["word"] for x in m] == ["45", "45,000원에서"], m
 print("NG 테이크 테스트 통과")
