@@ -2776,6 +2776,37 @@ def _syl_cost(a: str, b: str) -> float:
     return c + (0.0 if x % 28 == y % 28 else 0.2)
 
 
+def _has_particle(word: str) -> bool:
+    """'두산에너빌리티야'·'태광에' 처럼 조사·어미가 붙었나 (붙었으면 문장 속에서 말하는 이름, 안 붙었으면 끼워 넣은 검색어일 수 있음)."""
+    w = re.sub(r"[^가-힣A-Za-z0-9]", "", word)
+    return any(w.endswith(p) and len(w) > len(p) + 1 for p in _MARK_PARTICLES)
+
+
+def _is_count_head(ws: list[dict]) -> bool:
+    """'첫째,' '두 번째,' '하나,' 처럼 순서만 말하는 짧은 구절인가."""
+    return bool(ws) and len(ws) <= 2 and bool(re.fullmatch(
+        r"(첫|둘|셋|넷|다섯|여섯|일곱|여덟|아홉|열)째[.,]?|(하나|둘|셋|넷)[.,]|\S*\s?번째[.,]?",
+        " ".join(x["word"] for x in ws)))
+
+
+def _drop_echo_marks(ws: list[dict], prev: list[dict]) -> list[dict]:
+    """
+    구절 맨 앞에 끼워 넣은 검색어가 바로 뒤 문장과 겹치는 말이면 뺀다 — 말하는 말이 아니라 자료 이름이다
+    (C4624: "'폴더블폰 경첩' 접는 폰 경첩 기술까지" · "!삼성! 삼성이 로봇을" → 엔지 '폴더블폰 | 경첩'·'삼성' 이 짝지어져 남음).
+    '첫째, !관절!' 처럼 순서 세는 짧은 말 뒤에 온 것은 제목으로 말하는 것이라 남긴다.
+    """
+    k = 0
+    while k < len(ws) and ws[k]["opt"]:
+        k += 1
+    if not k or k == len(ws) or re.search(r"[가-힣A-Za-z0-9](은|는|을|를|에|에서|의|랑|과|와|으로|까지|부터|인데|이야)[.,?!]*$", ws[k - 1]["word"]):
+        return ws
+    if _is_count_head(prev):
+        return ws
+    key = "".join(x["syl"] for x in ws[:k])
+    body = "".join(x["syl"] for x in ws[k:])[:len(key) + 14]
+    return ws[k:] if any(key[i:i + 2] in body for i in range(len(key) - 1)) else ws
+
+
 def _script_units(script_text: str, min_syl: int = 4) -> list[dict]:
     """
     대본 → 구절 목록. 쉼표·문장부호·줄 끝에서 나누고, 너무 짧은 구절('첫째,' '바로')은 이웃과 합친다.
@@ -2792,7 +2823,7 @@ def _script_units(script_text: str, min_syl: int = 4) -> list[dict]:
                 continue
             # "둘째, '부품' 원전 안에서 …" 처럼 짧은 말 + 표시 말이 제목 노릇을 하면 거기서 나눈다 (제목만 말하고 뒤는 다시 찍는 일이 많음)
             if cur and all(x["opt"] for x in cur) and MARK_WORD not in w and at_line < len(raw) \
-                    and sum(len(x["syl"]) for x in raw[-1]) < min_syl:
+                    and _is_count_head(raw[-1]):
                 raw.append(cur); cur = []
             cur.append({"word": w.replace(MARK_WORD, ""), "syl": syl, "opt": MARK_WORD in w})
             # 문장부호 없이 이어 쓴 대본은 문장 끝말(-야 -어 -지 …)에서 나눈다
@@ -2801,6 +2832,7 @@ def _script_units(script_text: str, min_syl: int = 4) -> list[dict]:
                 raw.append(cur); cur = []
         if cur:
             raw.append(cur); cur = []
+    raw = [x for x in (_drop_echo_marks(ws, raw[k - 1] if k else []) for k, ws in enumerate(raw)) if x]
     size = lambda ws: sum(len(w["syl"]) for w in ws) if any(not w["opt"] for w in ws) else 0
     units, buf = [], []
     for ws in raw:
@@ -2870,7 +2902,8 @@ def pick_sentence_takes(keep_ranges, segments, script_text):
         for ch in _sound_syllables(w["word"]):
             first.setdefault(wi, len(syl)); last[wi] = len(syl)
             syl.append(ch); own.append(wi)
-    redo = _restart_words(words, "".join(w["syl"] for u in units for w in u["words"]))
+    # 찾기 표시 안 말은 빼고 본다 ("!삼성! 삼성이" 를 대본이 두 번 말하라는 뜻으로 보지 않게)
+    redo = _restart_words(words, "".join(w["syl"] for u in units for w in u["words"] if not w["opt"]))
     ins = [0.1 if o in redo else 0.9 for o in own]      # 다시 시작한 앞부분은 끼어 있어도 벌점 거의 없음 (나중에 도려냄)
     N, info = len(syl), {"applied": False, "clips_before": len(keep_ranges), "spoken": len(words),
                          "script_tokens": sum(len(u["words"]) for u in units)}
@@ -3016,6 +3049,9 @@ def pick_sentence_takes(keep_ranges, segments, script_text):
         if split:
             split[-1]["out"] += r["out"]
     runs = split
+    taken = {w for r in runs for w in range(r["a"], r["b"] + 1)} | drop
+    def _inside(x, y):
+        return [k for k, w in enumerate(words) if x <= (w["start"] + w["end"]) / 2 <= y]
     pieces = []                                  # [시작, 끝, 구간 번호]
     for ri, r in enumerate(runs):
         t0, t1 = words[r["a"]]["start"], words[r["b"]]["end"]
@@ -3027,14 +3063,34 @@ def pick_sentence_takes(keep_ranges, segments, script_text):
             # 이 클립 안에서 구간 앞·뒤에 다른 말이 붙어 있으면 그 사이에서 자르고, 아니면 클립 끝 그대로
             a = ks if p1 <= ks + 0.05 else max(ks, (min(p1, t0) + t0) / 2)
             b = ke if n0 >= ke - 0.05 else min(ke, (max(n0, t1) + t1) / 2)
+            # 쉼 없이 붙어 있는 짧은 끝말까지 가르면 말끝이 끊긴다 → 다시 시작한 엔지가 아니고 다른 구간 것도 아니면 그대로 둔다
+            # (앞쪽은 그러면 안 됨 — '한 거지 | 통 큰' 처럼 앞 엔지 꼬리가 딸려 온다)
+            if b < ke and ke - b < 0.4 and all(w not in redo and w not in taken for w in _inside(t1, ke)):
+                b = ke
             if b - a >= 0.12:
                 pieces.append([a, b, ri])
+    # 구간 바로 뒤(0.4초 안)에 이어진 소리인데 받아쓰기가 말을 하나도 못 적은 클립 = 끝말을 길게 끌거나 작게 말한 것 → 살린다
+    # (C4624: '바로~~ | 원익홀딩스야' 의 뒷부분, '공개될 거야' 끝이 잘림)
+    def has_word(ks, ke):
+        return any(ks - 0.05 <= (w["start"] + w["end"]) / 2 <= ke + 0.05 for w in words)
+    for ri in range(len(runs)):
+        mine = [p for p in pieces if p[2] == ri]
+        if not mine:
+            continue
+        e = mine[-1][1]
+        for ks, ke, _s, _e in keep_ranges:
+            if ks >= e - 0.02 and ks - e <= 0.4 and ke - mine[-1][1] <= 1.6 and not has_word(ks, ke):
+                pieces.append([ks, ke, ri]); e = ke
+            elif ks > e:
+                break
+    pieces.sort()
     merged = []
     for a, b, ri in pieces:
         if merged and merged[-1][2] == ri and a - merged[-1][1] <= 0.45:
             merged[-1][1] = max(b, merged[-1][1])
         elif b > (merged[-1][1] if merged else 0):
             merged.append([max(a, merged[-1][1]) if merged else a, b, ri])
+    merged = _drop_precursors(merged, words, [w for r in runs for w in r["out"]])
     ranges, segs, cursor = [], [], 0
     outs = sorted((w for r in runs for w in r["out"]), key=lambda w: (w["start"], w["_n"]))
     buckets = [[] for _ in merged]
@@ -3056,9 +3112,107 @@ def pick_sentence_takes(keep_ranges, segments, script_text):
     used = {i for i, (ks, ke, _s, _e) in enumerate(keep_ranges) if any(a < ke and b > ks for a, b, _x, _y in ranges)}
     missing = [" ".join(w["word"] for w in units[k]["words"])
                for k in range(len(units)) if k not in {u for u, _c in path}]
+    info["adlib"] = _left_out_speech(words, ranges, units)
     info.update(applied=True, kept_clips=len(ranges), dropped_clips=len(keep_ranges) - len(used),
                 restart_frags=n_redo, missing=missing)
     return ranges, segs, info
+
+
+TAIL_MIN, TAIL_MAX = 0.08, 0.35      # 말끝 여유(초): 적어도 이만큼 / 소리가 잦아들 때까지 최대 이만큼
+
+
+def extend_clip_tails(keep_ranges, all_ranges, audio, total: float):
+    """
+    클립 끝을 끝소리가 잦아들 때까지 조금 늘린다 (사용자 C4624: "마지막 말하는 부분이 잘려", 손편집본은 끝을 0.1~0.3초씩 살림).
+    무음 컷(-30dB)이 '…거야' 처럼 작아지는 끝소리를 말이 끝난 걸로 보고 잘라서다. 앞쪽은 손편집본도 그대로라 안 건드린다.
+    쉬지 않고 이어진 말 중간을 자른 클립(엔지 도려낸 자리)은 늘리지 않는다 — 옆 엔지가 딸려 들어온다.
+    keep_ranges: 고른 클립 / all_ranges: 무음 컷 직후 클립 전부 (다음 소리를 침범하지 않게) / audio: 16kHz 배열 또는 None
+    """
+    out, cursor = [], 0
+    step = int(0.02 * WHISPER_SR)
+    fade = -50.0                          # 이보다 작아지면 끝소리가 다 잦아든 것 = 이 영상 배경 소음 + 8dB
+    if audio is not None and len(audio) > step * 50:
+        import numpy as np
+        fr = audio[:len(audio) // step * step].reshape(-1, step)
+        db_all = 10 * np.log10(np.maximum((fr * fr).mean(axis=1), 1e-10))
+        fade = min(max(float(np.percentile(db_all, 10)) + 8.0, -50.0), -40.0)
+    starts = sorted(k[0] for k in all_ranges)
+    ends = [k[1] for k in all_ranges]
+    for i, (a, b, _s, _e) in enumerate(keep_ranges):
+        if any(abs(b - e) <= 0.04 for e in ends):               # 진짜 말이 끝난 자리 (뒤가 무음)
+            lim = min([x for x in starts if x > b - 0.01] + [total]) - 0.03
+            if i + 1 < len(keep_ranges) and keep_ranges[i + 1][0] > a:
+                lim = min(lim, keep_ranges[i + 1][0])
+            ext = TAIL_MIN
+            if audio is not None:
+                n, quiet = 0, 0
+                while n * 0.02 < TAIL_MAX and quiet < 2:         # 0.04초 이어 조용하면 끝
+                    k = int(b * WHISPER_SR) + n * step
+                    fr = audio[k:k + step]
+                    if len(fr) < step:
+                        break
+                    db = 20 * math.log10(max(float((fr * fr).mean()) ** 0.5, 1e-7))
+                    quiet = quiet + 1 if db < fade else 0
+                    n += 1
+                ext = max(TAIL_MIN, (n - quiet) * 0.02)
+            nb = snap_to_frame(min(b + ext, lim))
+            b = max(b, nb)
+        d = sec_to_us(b) - sec_to_us(a)
+        out.append((a, b, cursor, cursor + d)); cursor += d
+    return out
+
+
+def _left_out_speech(words, ranges, units) -> list[tuple[float, float, str]]:
+    """대본 어디와도 안 비슷해서 뺀 긴 말(2초·10음절 이상) — 대본에 없이 새로 말한 문장일 수 있어 화면에 알려 준다."""
+    script = "".join(w["syl"] for u in units for w in u["words"])
+    left = [w for w in words if not any(a - 0.05 <= (w["start"] + w["end"]) / 2 <= b + 0.05 for a, b, _x, _y in ranges)]
+    groups: list[list[dict]] = []
+    for w in left:
+        if groups and w["start"] - groups[-1][-1]["end"] <= 0.6:
+            groups[-1].append(w)
+        else:
+            groups.append([w])
+    out = []
+    for g in groups:
+        p = "".join(_sound_syllables(w["word"]) for w in g)
+        if len(p) < 10 or g[-1]["end"] - g[0]["start"] < 1.5:
+            continue
+        row = [0.0] * (len(script) + 1)
+        for ch in p:
+            cur = [row[0] + 1.0]
+            for j, y in enumerate(script, 1):
+                cur.append(min(row[j - 1] + _syl_cost(ch, y), row[j] + 1.0, cur[j - 1] + 0.9))
+            row = cur
+        if 1 - min(row) / len(p) < 0.5:
+            out.append((g[0]["start"], g[-1]["end"], " ".join(w["word"] for w in g)[:60]))
+    return out
+
+
+def _drop_precursors(merged, words, outs):
+    """
+    고른 클립 중 '바로 다음 클립 앞부분을 먼저 해 본 것'을 뺀다 ('감속기 넣어본 SPG의 표 | 로봇에 감속기를 넣어본 에스피지에 별표 쳐').
+    대본 말로 짝지어진 비율이 반 이상이면 진짜 문장이라 건드리지 않는다.
+    """
+    def sound(a, b):
+        return "".join(_sound_syllables(w["word"]) for w in words if a - 0.02 <= (w["start"] + w["end"]) / 2 <= b + 0.02)
+    keep = []
+    for i, m in enumerate(merged):
+        if i + 1 < len(merged):
+            p = sound(m[0], m[1])
+            f = "".join(sound(x[0], x[1]) for x in merged[i + 1:i + 3])[:int(len(p) * 1.6) + 6]
+            got = sum(len(_sound_syllables(w["word"])) for w in outs
+                      if w.get("_w", -1) >= 0 and m[0] <= (w["start"] + w["end"]) / 2 <= m[1])
+            if len(p) >= 4 and got * 2 < len(p) and f:
+                row = [0.0] * (len(f) + 1)
+                for ch in p:
+                    cur = [row[0] + 1.0]
+                    for j, y in enumerate(f, 1):
+                        cur.append(min(row[j - 1] + _syl_cost(ch, y), row[j] + 1.0, cur[j - 1] + 0.9))
+                    row = cur
+                if 1 - min(row) / len(p) >= 0.65:
+                    continue
+        keep.append(m)
+    return keep
 
 
 def _owner_word(p, first, last, c):
@@ -3148,8 +3302,24 @@ def _trace_unit(u, c, words, first, last, syl, sub, ins, redo):
         hit = sum(1 for i in idx if i in good) / max(1, len(w["syl"]))
         # 찾기 표시 안 말(opt)은 그 자리에서 정말 그렇게 들렸을 때만 대본 글자로, 나머지 대본 말은 잘못 들렸어도 대본 글자로 쓴다
         if js and (hit >= 0.5 if w["opt"] else (hit >= 0.34 or len(js) * 2 >= len(w["syl"]))):
-            out.append({"word": w["word"], "start": t_at(min(js)), "end": t_at(max(js), True), "_w": wi})
+            text = w["word"]
+            if w["opt"]:
+                src = sorted({_owner_word(T[jj], first, last, c) for jj in js})
+                if all(redo.get(x, 1 << 30) <= c["b"] for x in src):
+                    continue                             # 바로 다시 말해서 소리를 뺄 앞부분
+                said = "".join(_sound_syllables(words[x]["word"]) for x in src)
+                if len(said) <= 0.6 * len(w["syl"]) and said in w["syl"]:
+                    text = " ".join(words[x]["word"] for x in src)      # 'SPG감속기' 중 '감속기' 만 말함 → 말한 만큼만
+            out.append({"word": text, "start": t_at(min(js)), "end": t_at(max(js), True), "_w": wi})
             used.update(range(min(js), max(js) + 1))
+    # 맨 앞 검색어(조사 없음)만 따로 말하고 한참(0.9초) 쉬었으면 문장이 아니다 → 문장 첫말부터
+    k = 0
+    while k < len(out) and u["words"][out[k]["_w"]]["opt"]:
+        k += 1
+    if 0 < k < len(out) and out[0]["_w"] == 0 and not _has_particle(out[k - 1]["word"]) \
+            and out[k]["start"] - out[k - 1]["end"] > 0.9:
+        c["a"] = next(w for w in range(c["a"], c["b"] + 1) if words[w]["end"] > out[k]["start"] + 0.01)
+        out = out[k:]
     # 구간 가운데서 인식이 놓친 대본 말은 두 단어까지 채운다 ('[한] 명만 마음을') — 앞뒤 끝은 안 채움(말 안 했을 수 있음)
     fill = []
     for x, y in zip(out, out[1:]):
@@ -6481,6 +6651,7 @@ async def process_video(
                     prog: dict = {"done": 0, "total": len(keep_ranges)}
                     _current_progress.clear(); _current_progress.update(prog)
                     prog = _current_progress
+                    _cut_ranges = list(keep_ranges)          # 무음 컷 직후 클립 (말끝 여유 계산용)
                     task = loop.run_in_executor(
                         None, transcribe_all_clips, video, keep_ranges, script_text, prog,
                         0.8 if asr_group else 0.0, marked_script)
@@ -6591,10 +6762,27 @@ async def process_video(
                     else:
                         _m = f"⚠ NG 테이크 정리 건너뜀: 대본 일치 {_take_stats.get('coverage',0)*100:.0f}% (인식 {_take_stats.get('spoken',0)}단어/대본 {_take_stats.get('script_tokens',0)}단어, 클립 {_take_stats.get('clips_before',0)}개  )"
                         yield f"data: {json.dumps({'step': 'asr', 'msg': _m})}\n\n"
+                if script_text and script_takes:
+                    for _miss in (_take_stats.get("missing") or [])[:8]:
+                        yield f"data: {json.dumps({'step': 'asr', 'msg': f'⚠ 대본에 있는데 말한 곳을 못 찾은 구절: {_miss}'})}\n\n"
+                    for _a, _b, _txt in (_take_stats.get("adlib") or [])[:8]:
+                        _ts = f"{int(_a // 60)}:{_a % 60:04.1f}~{int(_b // 60)}:{_b % 60:04.1f}"
+                        yield f"data: {json.dumps({'step': 'asr', 'msg': f'⚠ 대본에 없어서 뺀 말 (원본 {_ts}): {_txt}'})}\n\n"
                 if script_text:
                     yield f"data: {json.dumps({'step': 'asr', 'msg': f'대본 {len(script_text)}자 수신 → 문맥 대조 교정 중...'})}\n\n"
                 else:
                     yield f"data: {json.dumps({'step': 'asr', 'msg': '대본 없음 → Whisper 인식 그대로 사용'})}\n\n"
+                # ── 말끝이 잘리지 않게 끝소리가 잦아들 때까지 늘리기 ──
+                try:
+                    _aud = await asyncio.get_event_loop().run_in_executor(None, load_audio_16k, video)
+                except Exception:
+                    _aud = None              # 소리를 못 읽으면 최소 여유만
+                _before = sum(k[1] - k[0] for k in keep_ranges)
+                keep_ranges = extend_clip_tails(keep_ranges, _cut_ranges, _aud, duration)
+                _aud = None
+                _plus = sum(k[1] - k[0] for k in keep_ranges) - _before
+                if _plus > 0.05:
+                    yield f"data: {json.dumps({'step': 'asr', 'msg': f'말끝 여유: 끝소리가 잘리지 않게 모두 {_plus:.1f}초 늘림'})}\n\n"
                 _stats: dict = {}
                 _takes_applied = bool(locals().get("_take_stats", {}).get("applied")) and bool(script_text)
                 _eff_script = "" if _takes_applied else script_text
@@ -7456,7 +7644,7 @@ if __name__ == "__main__":
         threading.Thread(target=_open, daemon=True).start()
 
         print("=" * 52)
-        print("  CapCut Agent 실행 중 (2026-12-22 · 차트 나열 자리·흐린 클립 따로 판)")
+        print("  CapCut Agent 실행 중 (2026-12-22 · 말끝 안 잘리게 판)")
         print(f"  브라우저에서 접속: {url}")
         print("  종료: 이 창에서 Ctrl+C")
         print("=" * 52, flush=True)
