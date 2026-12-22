@@ -5258,7 +5258,10 @@ def build_broll_overlays(sections: list[dict], times: list[tuple[int, int] | Non
                 logs.append(f"⚠ {si}: 차트 여러 개는 {CHART_MULTI_MAX}개까지 — 나머지는 뺐습니다")
                 files = files[:CHART_MULTI_MAX]
             names, slot_name = [], ""
-            lay = chart_multi_place([size_of(f) for f in files], canvas) if multi else []
+            # 차트 나열은 화면 미리보기와 같은 자막 위치 기준 (프로젝트에 저장된 자막 y 는 -0.8 처럼 실제 보이는 자리와 다를 수 있음)
+            lay_canvas = {**canvas, "subtitle_y": canvas.get("line_subtitle_y", canvas.get("subtitle_y", -0.1941))} \
+                if sec.get("line") else canvas
+            lay = chart_multi_place([size_of(f) for f in files], lay_canvas) if multi else []
             gap_us = int(it.get("gap_us", CHART_STAGGER_US))
             # 차트 나열 + 흐리게: 흐린 차트 세트와 안 흐린 차트 세트를 둘 다 넣는다 (사용자 요청 2026-12-19)
             #   안 흐린 세트 = 아래 줄들, 흐린 세트 = 그 위 줄들 (캡컷에서 필요 없는 줄만 끄거나 지우면 됨)
@@ -5295,7 +5298,7 @@ def build_broll_overlays(sections: list[dict], times: list[tuple[int, int] | Non
                     del materials[n_before:]
                     seg["target_timerange"]["start"] -= t0
                     inner_lanes.setdefault(lane, []).append(seg)
-                    note(si, a, a + seg["target_timerange"]["duration"], 0, slot_name,
+                    note(si, a, a + seg["target_timerange"]["duration"], 1 if both and blur_copy else 0, slot_name,
                          f.name + (" (흐리게)" if both and blur_copy else ""))
                     if not blur_copy:
                         names.append(f.name)
@@ -5308,19 +5311,29 @@ def build_broll_overlays(sections: list[dict], times: list[tuple[int, int] | Non
                     if not blur_copy:
                         names.append(f.name)
             if multi and inner_lanes:
-                vmat, dmat, cseg = make_compound_clip(
-                    [inner_lanes[k] for k in sorted(inner_lanes)],
-                    [m for m in inner_mats if m.get("type") != "video_effect"],
-                    [m for m in inner_mats if m.get("type") == "video_effect"],
-                    t1 - t0, t0, canvas, "차트 나열" if sec.get("line") else f"{bno}번 차트")
-                materials.extend([vmat, dmat])
-                put(0, cseg)                                   # 겉에는 복합 클립 하나 = 한 줄
+                # 흐린 세트와 안 흐린 세트는 복합 클립을 따로 (사용자 요청 2026-12-22): 안 흐린 것 = 아래 줄, 흐린 것 = 위 줄
+                n = len(files)
+                groups = [[k for k in sorted(inner_lanes) if k < n], [k for k in sorted(inner_lanes) if k >= n]]
+                cname = "차트 나열" if sec.get("line") else f"{bno}번 차트"
+                for gi, g in enumerate(groups):
+                    if not g:
+                        continue
+                    segs_in = [s for k in g for s in inner_lanes[k]]
+                    ids = {s["material_id"] for s in segs_in} | {x for s in segs_in for x in s["extra_material_refs"]}
+                    mine = [m for m in inner_mats if m.get("id") in ids]
+                    vmat, dmat, cseg = make_compound_clip(
+                        [inner_lanes[k] for k in g],
+                        [m for m in mine if m.get("type") != "video_effect"],
+                        [m for m in mine if m.get("type") == "video_effect"],
+                        t1 - t0, t0, canvas, cname + (" 흐리게" if gi else ""))
+                    materials.extend([vmat, dmat])
+                    put(gi, cseg)                              # 겉에는 세트마다 복합 클립 하나 = 한 줄
             if names:
                 if multi:
                     history.append(slot_name)
                 logs.append(f"{si} {t0 / 1e6:.1f}~{t1 / 1e6:.1f}초 · "
                             f"{slot['label'] if not multi else BROLL_SLOTS['chart_multi']['label']}"
-                            f"{f' · 간격 {gap_us / 1e6:.2f}초 · 복합 클립 1개' if multi else ''}{' · 흐리게+그대로 두 세트' if both else ''}"
+                            f"{f' · 간격 {gap_us / 1e6:.2f}초 · 복합 클립 {2 if both else 1}개' if multi else ''}{' · 흐리게+그대로 두 세트' if both else ''}"
                             f" · {', '.join(names)}")
             pending_extras = [(t0, ex, si) for ex in it.get("extras") or []]
             place_extras(1 if files else 0)
@@ -7250,6 +7263,12 @@ async def apply_broll(request: Request):
     cc = dc.get("canvas_config", {})
     canvas = {"width": cc.get("width", 1080), "height": cc.get("height", 1920),
               "subtitle_y": sub_y if sub_y is not None else -0.1941}
+    try:                                    # 화면 '자막 위치 Y' (미리보기 기준) — 차트 나열 자리는 이 값으로
+        _ly = float(body["sub_y"])
+        if -1.0 <= _ly <= 1.0 and canvas["height"] > canvas["width"]:
+            canvas["line_subtitle_y"] = _ly
+    except (KeyError, TypeError, ValueError):
+        pass
     times = locate_script_spans(script_text, [tuple(s["span"]) for s in sections], chunks)
     n_found = sum(1 for t in times if t)
     if len(sections) >= 3 and n_found * 2 < len(sections):
@@ -7437,7 +7456,7 @@ if __name__ == "__main__":
         threading.Thread(target=_open, daemon=True).start()
 
         print("=" * 52)
-        print("  CapCut Agent 실행 중 (2026-12-22 · 문장 통째로 마지막 테이크 판)")
+        print("  CapCut Agent 실행 중 (2026-12-22 · 차트 나열 자리·흐린 클립 따로 판)")
         print(f"  브라우저에서 접속: {url}")
         print("  종료: 이 창에서 Ctrl+C")
         print("=" * 52, flush=True)

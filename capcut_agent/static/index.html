@@ -2406,6 +2406,7 @@
     try {
       const r = await (await fetch('/api/apply-broll', {method: 'POST', headers: {'Content-Type': 'application/json'},
         body: JSON.stringify({project, script: document.getElementById('script-text').value, broll: brollPayload(), chart_line: chartLinePayload(),
+          sub_y: subYNorm(),            // 차트 나열을 미리보기와 같은 자리에
           effect_dur: extrasOn() && chk('use-effects', true) ? num('effect-dur', 0.4) : 0,
           stroke_size: num('stroke-size', 15) / 100})})).json();
       if (!r.success) { log('⚠ ' + (r.msg || r.detail || '자료 넣기 실패'), 'warn'); return; }
