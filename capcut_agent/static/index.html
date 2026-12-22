@@ -277,7 +277,7 @@
   <span>무음 자동 컷편집 v2.0</span>
   <div style="flex:1;"></div>
   <button class="btn btn-ghost" onclick="resetWork()"
-          title="영상 파일·대본·자료 칸을 지우고 처음부터">🗑 새로 시작</button>
+          title="모두 비우고 프로그램을 처음 켠 상태로">🗑 새로 시작</button>
 </header>
 
 <main>
@@ -499,7 +499,7 @@
           <button class="btn btn-ghost" style="padding:5px 12px; font-size:11px; white-space:nowrap;"
                   onclick="document.getElementById('orig-file').click()">📄 .txt 불러오기</button>
           <button class="btn btn-ghost" style="padding:5px 12px; font-size:11px; white-space:nowrap;"
-                  onclick="resetWork()" title="저장된 대본·자료 칸을 지우고 처음부터">🗑 새로 시작</button>
+                  onclick="resetWork()" title="모두 비우고 프로그램을 처음 켠 상태로">🗑 새로 시작</button>
         </span>
       </label>
       <textarea id="script-orig" rows="6" oninput="drawChartLine(false); saveWorkSoon()"
@@ -2383,25 +2383,16 @@
     const when = new Date(d.at || Date.now()).toLocaleString();
     log(`💾 지난 작업을 불러왔어요 (${when} 저장 · 괄호 ${brollModel.length}개 · 자료 ${n}개). 처음부터 하려면 '🗑 새로 시작'`, 'ok');
   }
-  function resetWork() {
-    if (!confirm('영상 파일·대본·자료 칸을 모두 지우고 처음부터 할까요?\n(파일 자체는 지워지지 않아요)')) return;
+  // 새로 시작 = 저장된 작업을 지우고 화면을 통째로 다시 연다 → 프로그램을 처음 켠 것과 같다
+  //   (사용자 2026-12-23: 새로고침도 따로 누르고 자료도 따로 지워야 해서 불편). 설정(소리·간격·체크)은 기억된 그대로.
+  async function resetWork() {
+    const running = document.getElementById('cancel-btn').style.display !== 'none';
+    if (!confirm('영상·대본·자료를 모두 비우고 프로그램을 처음 켠 상태로 할까요?\n'
+                 + (running ? '⚠ 지금 하고 있는 컷편집도 멈춰요.\n' : '') + '(파일 자체와 만들어 둔 프로젝트는 지워지지 않아요)')) return;
+    restoring = true; clearTimeout(saveTimer);        // 지운 뒤에 다시 저장되지 않게
     try { localStorage.removeItem(WORK_KEY); } catch (e) {}
-    numState.clear(); plainSecs = []; unmatched = [];
-    chartLine = {manual: [], excluded: [], auto: true, blur: false, busy: 0};
-    document.getElementById('script-text').value = '';
-    document.getElementById('script-orig').value = '';
-    // 넣어둔 영상 파일도 초기화
-    videoPath = null;
-    document.getElementById('video-path').value = '';
-    document.getElementById('file-info').textContent = '';
-    appendFiles = []; bgFiles = new Set();
-    if (typeof renderAppendList === 'function') renderAppendList();
-    document.getElementById('result-section').style.display = 'none';
-    document.getElementById('srt-section').style.display = 'none';
-    updateRunBtn();
-    renderBroll(true);
-    window.scrollTo({ top: 0, behavior: 'smooth' });
-    log('새로 시작합니다', 'info');
+    if (running) { try { await fetch('/api/cancel', {method: 'POST'}); } catch (e) {} }
+    location.replace(location.pathname + '?new=' + Date.now());      // 새 주소로 열어야 브라우저가 옛 입력칸 글자를 되살리지 않는다
   }
 
   // ── 편집 끝난 캡컷 프로젝트에 자료 넣기 ─────────────────────
@@ -2675,6 +2666,7 @@
   log(`CapCut Agent 준비 완료 (화면 ${UI_VERSION})`, 'ok');
   log('영상 파일 경로를 입력하거나 드래그하세요', 'info');
   log('자료 파일만 넣을 때는 경로를 비워둔 채 📁 파일 여러 개 선택 → 🎬 자료만으로 draft 생성', 'info');
+  if (location.search) history.replaceState(null, '', location.pathname);      // '새로 시작'이 붙인 ?new= 지우기
   restoreWork();     // 지난 작업(대본·자료 칸) 불러오기
   drawChartLine(false);
   loadProjects();    // 캡컷 프로젝트 목록

@@ -7963,7 +7963,7 @@ if __name__ == "__main__":
         threading.Thread(target=_open, daemon=True).start()
 
         print("=" * 52)
-        print("  CapCut Agent 실행 중 (2026-12-23 · 자료 자리 맞춤 판)")
+        print("  CapCut Agent 실행 중 (2026-12-23 · 새로 시작 한 번에 판)")
         print(f"  브라우저에서 접속: {url}")
         print("  종료: 이 창에서 Ctrl+C")
         print("=" * 52, flush=True)
