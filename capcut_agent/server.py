@@ -5192,10 +5192,11 @@ def split_two_scripts(orig: str, material: str) -> tuple[str, str, str, list[dic
     (원본 대본, 자료 대본) → (컷 고르기용 대본, 자막용 대본, 자료 자리용 대본, 괄호 목록).
     원본 대본은 말할 내용 그대로라 기호·따옴표를 해석하지 않는다 ("'가방' 속" 의 가방도 말하는 말).
     """
-    clean, brackets = parse_broll_script(material)
+    # 자료 자리는 표시 안 말까지 든 대본으로 찾는다 — '17. !한국피아이엠!이랑' 은 그 이름을 말하는 데서 나와야 한다
+    place, brackets = parse_broll_script(material, marks=True)
     if orig.strip():
-        return orig, orig, clean if clean.strip() else orig, brackets
-    return parse_broll_script(material, marks=True)[0], clean, clean, brackets
+        return orig, orig, place if place.strip() else orig, brackets
+    return place, parse_broll_script(material)[0], place, brackets
 
 
 def two_scripts_warning(orig: str, material_clean: str) -> str:
@@ -5234,6 +5235,7 @@ def _norm_chars(s: str) -> str:
     return re.sub(r"[^0-9A-Za-z가-힣]", "", s).lower()
 
 
+CLIP_SNAP_US = 600_000
 SPAN_MIN_MATCH = 0.5      # 괄호 글자 중 이만큼은 자막과 맞아야 그 자리로 본다 (오류 점검 2026-12)
 
 
@@ -5267,13 +5269,29 @@ def locate_script_spans(clean_script: str, spans: list[tuple[int, int]],
     for a, b, size in sm.get_matching_blocks():
         for k in range(size):
             match[a + k] = b + k
+    # 찾기 표시 안 말(MARK_WORD 붙은 낱말)은 끼워 넣은 검색어라 안 말했을 수 있다 → 맞으면 자리 찾기에 쓰고, 안 맞아도 못 찾은 걸로 세지 않는다
+    marked = [False] * len(clean_script)
+    for m in re.finditer(MARK_WORD + r"\S*", clean_script):
+        for i in range(m.start(), m.end()):
+            marked[i] = True
+    def char_time(j, end=False):
+        """대본 글자 j 를 말하는 시각 (자막 한 줄 안에서 글자 수로 나눔)."""
+        ci = c_of[match[j]]
+        ch = chunks[ci]
+        frac = (match[j] - c_first[ci] + (1 if end else 0)) / max(c_len[ci], 1)
+        return int(ch["start_us"] + frac * (ch["end_us"] - ch["start_us"]))
     out: list[tuple[int, int] | None] = []
     for sa, sb in spans:
         hits = [c_of[match[j]] for j, p in enumerate(s_pos) if sa <= p < sb and match[j] >= 0]
-        n_span = sum(1 for p in s_pos if sa <= p < sb)
+        n_span = sum(1 for p in s_pos if sa <= p < sb and not marked[p])
+        n_plain = sum(1 for j, p in enumerate(s_pos) if sa <= p < sb and match[j] >= 0 and not marked[p])
+        if not n_span:                       # 표시 말뿐 ('13. !한국카본!,') → 그 이름을 절반 넘게 말했을 때만
+            n_span, n_plain = sum(1 for p in s_pos if sa <= p < sb), len(hits)
         # 글자 몇 개만 우연히 맞은 건 못 찾은 것으로 (다른 영상 대본·다른 프로젝트를 골랐을 때 엉뚱한 자리에 넣지 않게)
-        if not hits or len(hits) < max(1, SPAN_MIN_MATCH * n_span):
-            out.append(None)
+        if not hits or n_plain < max(1, SPAN_MIN_MATCH * n_span):
+            # 괄호 안 뒤 번호인데 그 말을 안 했으면(끼워 넣은 검색어뿐) 괄호 처음이 아니라 바로 다음에 말한 데서 나온다
+            nxt = next((j for j, p in enumerate(s_pos) if p >= sa and match[j] >= 0 and p < sa + 40), None) if precise_start else None
+            out.append((char_time(nxt), chunks[c_of[match[nxt]]]["end_us"]) if nxt is not None else None)
             continue
         hits.sort()
         groups, cur = [], [hits[0]]
@@ -5284,7 +5302,15 @@ def locate_script_spans(clean_script: str, spans: list[tuple[int, int]],
             cur.append(h)
         groups.append(cur)
         best = max(groups, key=len)
-        start = chunks[best[0]]["start_us"]
+        start, stop = chunks[best[0]]["start_us"], chunks[best[-1]]["end_us"]
+        # 앞뒤 문장과 자막 한 줄을 같이 쓰면('패턴으로, 3만 3천원') 이 문장 글자가 시작·끝나는 데서 나눈다
+        mine = [j for j, p in enumerate(s_pos) if sa <= p < sb and match[j] >= 0 and best[0] <= c_of[match[j]] <= best[-1]]
+        j0, j1 = min(mine, key=lambda j: match[j]), max(mine, key=lambda j: match[j])
+        c0, c1 = c_of[match[j0]], c_of[match[j1]]
+        if match[j0] - c_first[c0] >= 0.35 * c_len[c0]:
+            start = char_time(j0)
+        if c_first[c1] + c_len[c1] - 1 - match[j1] >= 0.35 * c_len[c1]:
+            stop = char_time(j1, True)
         if precise_start:
             # 자막 한 줄 안에서 이 글자가 몇 번째인지로 시작 시각을 나눠 잡는다
             # ('셋째, 케이엔솔 | 서버를…' 이 한 자막이면 '서버를'부터)
@@ -5294,7 +5320,7 @@ def locate_script_spans(clean_script: str, spans: list[tuple[int, int]],
             frac = (first - c_first[ci]) / max(c_len[ci], 1)
             ch = chunks[ci]
             start = int(ch["start_us"] + frac * (ch["end_us"] - ch["start_us"]))
-        out.append((start, chunks[best[-1]]["end_us"]))
+        out.append((start, max(stop, start + 100_000)))
     return out
 
 
@@ -5312,7 +5338,13 @@ def expand_to_clips(times: list[tuple[int, int] | None],
             continue
         a, b = tm
         hit = [(ts, te) for _ks, _ke, ts, te in keep_ranges if ts < b and te > a]
-        out.append((min(ts for ts, _ in hit), max(te for _, te in hit)) if hit else tm)
+        if not hit:
+            out.append(tm)
+            continue
+        # 컷 경계가 가까울 때(0.6초 안)만 거기까지 넓힌다. 한 클립에 문장이 여러 개면(말을 이어서 한 긴 클립)
+        # 옆 문장까지 덮지 않고 이 문장 자막에서 시작·끝난다 (2026-12-23: 긴 클립에서 자료가 앞 문장부터 나오던 것)
+        x, y = min(ts for ts, _ in hit), max(te for _, te in hit)
+        out.append((x if a - x <= CLIP_SNAP_US else a, y if y - b <= CLIP_SNAP_US else b))
     # 두 구간이 같은 클립에 있으면 넓힌 끝이 서로 겹친다 → 원래(자막 기준) 경계에서 나눈다
     prev = None
     for i, tm in enumerate(out):
@@ -7694,7 +7726,7 @@ async def apply_broll(request: Request):
     body = json.loads((await request.body()).decode("utf-8") or "{}")
     proj = _project_dir(body.get("project", ""))
     # 자료 자리는 자료 대본으로만. 자료 대본이 비었으면(차트 나열만 넣을 때) 원본 대본의 마지막 문장을 쓴다
-    script_text, brackets = parse_broll_script((body.get("script") or "").strip())
+    script_text, brackets = parse_broll_script((body.get("script") or "").strip(), marks=True)
     if not script_text.strip():
         script_text = str(body.get("orig_script") or "").strip()
     sections = _broll_sections_from(body.get("broll") or [], brackets)
@@ -7931,7 +7963,7 @@ if __name__ == "__main__":
         threading.Thread(target=_open, daemon=True).start()
 
         print("=" * 52)
-        print("  CapCut Agent 실행 중 (2026-12-23 · 대본 칸 두 개 판)")
+        print("  CapCut Agent 실행 중 (2026-12-23 · 자료 자리 맞춤 판)")
         print(f"  브라우저에서 접속: {url}")
         print("  종료: 이 창에서 Ctrl+C")
         print("=" * 52, flush=True)
