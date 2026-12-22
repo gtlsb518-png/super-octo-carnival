@@ -5187,6 +5187,31 @@ def parse_broll_script(raw: str, marks: bool = False) -> tuple[str, list[dict]]:
     return out, brackets
 
 
+def split_two_scripts(orig: str, material: str) -> tuple[str, str, str, list[dict]]:
+    """
+    (원본 대본, 자료 대본) → (컷 고르기용 대본, 자막용 대본, 자료 자리용 대본, 괄호 목록).
+    원본 대본은 말할 내용 그대로라 기호·따옴표를 해석하지 않는다 ("'가방' 속" 의 가방도 말하는 말).
+    """
+    clean, brackets = parse_broll_script(material)
+    if orig.strip():
+        return orig, orig, clean if clean.strip() else orig, brackets
+    return parse_broll_script(material, marks=True)[0], clean, clean, brackets
+
+
+def two_scripts_warning(orig: str, material_clean: str) -> str:
+    """두 대본이 다른 영상 것 같거나, 원본 칸에 자료 대본을 넣은 것 같으면 알려 줄 말."""
+    if not orig.strip():
+        return ""
+    if re.search(r"\[[^\[\]]*\d{1,3}\.\s", orig) or len(re.findall(r"(?<!\S)[!?;$@%][^\s!?;$@%][^!?;$@%\n]*[!?;$@%]", orig)) >= 2:
+        return "⚠ 원본 대본 칸에 번호·기호가 있는 대본이 들어 있어요 — 기호 안 단어가 자막에 섞일 수 있으니 깨끗한 대본을 넣어 주세요"
+    a, b = _norm_chars(material_clean), _norm_chars(orig)
+    if len(a) >= 20:
+        same = sum(m.size for m in difflib.SequenceMatcher(None, a, b, autojunk=False).get_matching_blocks() if m.size >= 2)
+        if same / len(a) < 0.5:
+            return "⚠ 원본 대본과 자료 대본이 많이 달라요 — 같은 영상 대본인지 확인해 주세요 (자료 자리를 못 찾을 수 있어요)"
+    return ""
+
+
 def split_broll_script(raw: str) -> tuple[str, list[tuple[int, int]]]:
     """대본에서 [ ]·번호·찾기 기호를 빼고, 괄호 범위(뺀 대본 기준 글자 위치)만 돌려준다."""
     clean, brackets = parse_broll_script(raw)
@@ -6174,7 +6199,8 @@ def build_draft(
                 for sec, tm in zip(broll_sections, times):
                     its = sec.get("items") or []
                     later = [(it["start"], sec["span"][1]) for it in its[1:]]
-                    found = locate_script_spans(script_text, later, sub_chunks,
+                    found = locate_script_spans(broll_script_text if broll_script_text is not None else script_text,
+                                                later, sub_chunks,
                                                 precise_start=True) if later and tm else []
                     item_starts.append([tm[0] if tm else None]
                                        + [x[0] if x else None for x in found])
@@ -6692,6 +6718,7 @@ async def process_video(
     # POST body(JSON)로 대본 + 이어붙일 파일 목록을 받는다:
     #   {"script": "...", "append_files": ["C:/a.mp4", "C:/b.jpg"], "image_dur": 3.0}
     script_text = ""
+    orig_script = ""
     append_files: list[Path] = []
     image_dur = DEFAULT_IMAGE_DUR_SEC
     title_text = ""
@@ -6707,6 +6734,7 @@ async def process_video(
         if raw:
             body = json.loads(raw.decode("utf-8"))
             script_text = (body.get("script") or "").strip()
+            orig_script = str(body.get("orig_script") or "").strip()
             broll_in = body.get("broll") or []
             chart_line_in = body.get("chart_line")
             append_files = [Path(p) for p in (body.get("append_files") or []) if p]
@@ -6718,12 +6746,14 @@ async def process_video(
             stroke_size = float(body.get("stroke_size") or 0.15)
             unify_place = body.get("unify_place", True)
     except Exception:
-        script_text = ""
+        script_text = orig_script = ""
 
     # 대본의 [ ]는 자료 넣을 구간 표시 → 괄호는 빼고 대본으로 쓴다 (자막에 괄호가 나오지 않게)
     # 대본의 [ ]·번호·찾기 기호(;말;)는 자료 표시 → 빼고 대본으로 쓴다 (자막에 나오지 않게)
-    marked_script = parse_broll_script(script_text, marks=True)[0]
-    script_text, broll_brackets = parse_broll_script(script_text)
+    # 대본 칸 두 개 (사용자 2026-12-23): 원본 대본 = 자막·컷편집 / 자료 대본([ ]·번호·찾기 기호) = 자료 자리만.
+    # 원본 칸이 비어 있으면 예전처럼 자료 대본 하나로 둘 다 한다.
+    marked_script, script_text, broll_script, broll_brackets = split_two_scripts(orig_script, script_text)
+    _script_warn = two_scripts_warning(orig_script, broll_script if orig_script else "")
     broll_sections = []
     for i, br in enumerate(broll_brackets):
         got = broll_in[i] if i < len(broll_in) and isinstance(broll_in[i], dict) else {}
@@ -6745,7 +6775,7 @@ async def process_video(
                           "files": [f for f in (g.get("files") or []) if f], "extras": extras})
         if any(it["files"] or it["extras"] for it in items):
             broll_sections.append({"span": br["span"], "no": i + 1, "items": items})
-    _cl, _cl_msg = chart_line_section(script_text, chart_line_in)
+    _cl, _cl_msg = chart_line_section(broll_script, chart_line_in)
     if _cl:
         broll_sections.append(_cl)
 
@@ -6766,6 +6796,10 @@ async def process_video(
             if not video.exists():
                 yield f"data: {json.dumps({'step': 'error', 'msg': f'파일을 찾을 수 없습니다: {video_path}'})}\n\n"
                 return
+            if _script_warn:
+                yield f"data: {json.dumps({'step': 'probe', 'msg': _script_warn})}\n\n"
+            if orig_script:
+                yield f"data: {json.dumps({'step': 'probe', 'msg': '자막·컷편집은 원본 대본으로, 자료 자리는 자료 대본으로 합니다'})}\n\n"
             if auto_chars:
                 _rname = '숏츠(세로)' if ratio == '9:16' else '롱폼(가로)'
                 yield f"data: {json.dumps({'step': 'probe', 'msg': f'자막 글자 수 자동: {_rname} → 한 줄 {sub_chars}자'})}\n\n"
@@ -7180,7 +7214,7 @@ async def process_video(
                                     cutouts, keep_ranges, broll_sections, b_log, b_sum,
                                     sub_y if (sub_y is not None and -1.0 < sub_y < 1.0) else None,
                                     main_gain_db=gain_db, split_audio=split_audio,
-                                    broll_cache=b_cache, broll_script_text=script_text)
+                                    broll_cache=b_cache, broll_script_text=broll_script)
             # 자막 미리보기에서 수정 후 다시 만들 수 있게 이번 작업 정보를 보관
             _last_job.clear()
             _last_job.update({
@@ -7659,7 +7693,10 @@ async def apply_broll(request: Request):
                              "msg": "다른 작업이 처리 중이에요. 끝나거나 취소한 뒤 다시 눌러주세요."})
     body = json.loads((await request.body()).decode("utf-8") or "{}")
     proj = _project_dir(body.get("project", ""))
+    # 자료 자리는 자료 대본으로만. 자료 대본이 비었으면(차트 나열만 넣을 때) 원본 대본의 마지막 문장을 쓴다
     script_text, brackets = parse_broll_script((body.get("script") or "").strip())
+    if not script_text.strip():
+        script_text = str(body.get("orig_script") or "").strip()
     sections = _broll_sections_from(body.get("broll") or [], brackets)
     _cl, _cl_msg = chart_line_section(script_text, body.get("chart_line"))
     if _cl:
@@ -7894,7 +7931,7 @@ if __name__ == "__main__":
         threading.Thread(target=_open, daemon=True).start()
 
         print("=" * 52)
-        print("  CapCut Agent 실행 중 (2026-12-22 · 작게 말한 끝말 살리기·다시 듣기 판)")
+        print("  CapCut Agent 실행 중 (2026-12-23 · 대본 칸 두 개 판)")
         print(f"  브라우저에서 접속: {url}")
         print("  종료: 이 창에서 Ctrl+C")
         print("=" * 52, flush=True)

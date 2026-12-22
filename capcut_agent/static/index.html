@@ -491,20 +491,38 @@
       </div>
     </div>
     <div style="margin-top:14px;">
+      <!-- 대본 칸 두 개 (사용자 2026-12-23): 위 = 원본(자막·컷편집), 아래 = 자료(번호·기호) -->
       <label style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px; font-size:12px; color:var(--muted);">
-        대본 (선택) — 넣으면 Whisper 인식 결과를 대본과 대조해서 자막 정확도를 높입니다
-        <input type="file" id="script-file" accept=".txt,.md" style="display:none;" onchange="loadScriptFile(this)" />
+        <span><b style="color:var(--text);">① 원본 대본</b> — 자막 · 컷편집용 (번호·기호 없는 깨끗한 대본)</span>
+        <input type="file" id="orig-file" accept=".txt,.md" style="display:none;" onchange="loadScriptFile(this, 'script-orig')" />
+        <span style="display:flex; gap:6px; flex-shrink:0; margin-left:10px;">
+          <button class="btn btn-ghost" style="padding:5px 12px; font-size:11px; white-space:nowrap;"
+                  onclick="document.getElementById('orig-file').click()">📄 .txt 불러오기</button>
+          <button class="btn btn-ghost" style="padding:5px 12px; font-size:11px; white-space:nowrap;"
+                  onclick="resetWork()" title="저장된 대본·자료 칸을 지우고 처음부터">🗑 새로 시작</button>
+        </span>
+      </label>
+      <textarea id="script-orig" rows="6" oninput="drawChartLine(false); saveWorkSoon()"
+        placeholder="실제로 읽은 원본 대본을 그대로 붙여넣으세요. 자막과 엔지 고르기는 이 대본으로만 합니다."
+        style="width:100%; background:#000; border:1px solid var(--border); border-radius:var(--radius);
+               color:var(--text); font-family:var(--mono); font-size:12px; padding:10px 14px;
+               outline:none; resize:vertical;"></textarea>
+      <div style="margin-top:6px; font-size:11px; color:var(--muted); line-height:1.6;">
+        비워 두면 예전처럼 아래 자료 대본 하나로 자막까지 만들어요.
+      </div>
+
+      <label style="display:flex; justify-content:space-between; align-items:center; margin:18px 0 8px; font-size:12px; color:var(--muted);">
+        <span><b style="color:var(--text);">② 자료 대본</b> — 자료 · 차트용 (앞머리 번호·기호·[ ] 있는 대본)</span>
+        <input type="file" id="script-file" accept=".txt,.md" style="display:none;" onchange="loadScriptFile(this, 'script-text')" />
         <span style="display:flex; gap:6px; flex-shrink:0; margin-left:10px;">
           <button class="btn btn-ghost" style="padding:5px 12px; font-size:11px; white-space:nowrap;"
                   onclick="document.getElementById('script-file').click()">📄 .txt 불러오기</button>
-          <button class="btn btn-ghost" style="padding:5px 12px; font-size:11px; white-space:nowrap;"
-                  onclick="resetWork()" title="저장된 대본·자료 칸을 지우고 처음부터">🗑 새로 시작</button>
           <button class="btn btn-primary" style="padding:5px 12px; font-size:11px; white-space:nowrap;"
                   onclick="wrapSentences()">✂ 문장마다 [ ] 만들기</button>
         </span>
       </label>
-      <textarea id="script-text" rows="5" oninput="renderBroll(); saveWorkSoon()"
-        placeholder="영상 대본을 여기에 붙여넣으세요. 실제 발화와 조금 달라도 됩니다 — 비슷한 부분만 대본 텍스트로 교체되고, 대본에 없는 애드립은 인식 결과가 그대로 유지됩니다."
+      <textarea id="script-text" rows="6" oninput="renderBroll(); saveWorkSoon()"
+        placeholder="1. !종목! '이미지' ?영상? 처럼 번호와 기호가 있는 대본을 붙여넣으세요. 자료 넣을 자리를 찾는 데만 쓰고 자막에는 쓰지 않습니다."
         style="width:100%; background:#000; border:1px solid var(--border); border-radius:var(--radius);
                color:var(--text); font-family:var(--mono); font-size:12px; padding:10px 14px;
                outline:none; resize:vertical;"></textarea>
@@ -970,7 +988,7 @@
     xhr.onload  = () => { btn.disabled = false; document.getElementById('status-text').textContent = ''; document.getElementById('cancel-btn').style.display = 'none'; };
     xhr.onerror = () => { log('연결 오류: server.py가 실행 중인지 확인하세요', 'err'); btn.disabled = false; document.getElementById('cancel-btn').style.display = 'none'; };
     xhr.timeout = 0;
-    const script = txt('script-text');
+    const script = txt('script-text'), origScript = txt('script-orig');
     const imageDur = num('image-dur', 2);
     if (chk('date-today', true)) syncToday();
     const title = txt('title-text');
@@ -981,12 +999,12 @@
     const unifyPlace = chk('unify-place', true);
 
     xhr.send(JSON.stringify({
-      script, broll: brollInCut ? brollPayload() : [], chart_line: brollInCut ? chartLinePayload() : null,
+      script, orig_script: origScript, broll: brollInCut ? brollPayload() : [], chart_line: brollInCut ? chartLinePayload() : null,
       append_files: appendFiles, image_dur: imageDur,
       title, date: dateTxt, effect_dur: effDur,
       bg_files: [...bgFiles], stroke_size: strokeSize, unify_place: unifyPlace
     }));
-    log(`처리 시작: ${videoPath}` + (script ? ` (대본 ${script.length}자 참고)` : '')
+    log(`처리 시작: ${videoPath}` + (origScript ? ` (원본 대본 ${origScript.length}자로 자막)` : script ? ` (자료 대본 ${script.length}자로 자막 — 원본 대본 칸이 비어 있어요)` : '')
         + (appendFiles.length ? ` (+뒤에 파일 ${appendFiles.length}개 이어붙이기)` : ''), 'info');
   }
 
@@ -2327,6 +2345,7 @@
         localStorage.setItem(WORK_KEY, JSON.stringify({
           at: Date.now(),
           script: document.getElementById('script-text').value,
+          orig: document.getElementById('script-orig').value,
           video: document.getElementById('video-path')?.value || '',
           nums: [...numState.values()].filter(o => o.files.length || (o.extras || []).length || o.place !== 'auto' || o.bg !== 'none' || o.custom || o.blur || o.clip).map(packObj),
           plain: plainSecs.map(packObj),
@@ -2348,9 +2367,10 @@
   function restoreWork() {
     let d = null;
     try { d = JSON.parse(localStorage.getItem(WORK_KEY) || 'null'); } catch (e) {}
-    if (!d || !(d.script || '').trim()) return;
+    if (!d || !((d.script || '') + (d.orig || '')).trim()) return;
     restoring = true;
-    document.getElementById('script-text').value = d.script;
+    document.getElementById('script-text').value = d.script || '';
+    document.getElementById('script-orig').value = d.orig || '';
     if (d.video) { document.getElementById('video-path').value = d.video; onPathInput(d.video); }
     (d.nums || []).forEach(x => numState.set(x.no, unpackObj(x)));
     plainSecs = (d.plain || []).map(unpackObj);
@@ -2369,6 +2389,7 @@
     numState.clear(); plainSecs = []; unmatched = [];
     chartLine = {manual: [], excluded: [], auto: true, blur: false, busy: 0};
     document.getElementById('script-text').value = '';
+    document.getElementById('script-orig').value = '';
     // 넣어둔 영상 파일도 초기화
     videoPath = null;
     document.getElementById('video-path').value = '';
@@ -2410,7 +2431,7 @@
     log(`'${project}'에 자료 넣는 중... (배경제거가 있으면 시간이 걸려요)`, 'info');
     try {
       const r = await (await fetch('/api/apply-broll', {method: 'POST', headers: {'Content-Type': 'application/json'},
-        body: JSON.stringify({project, script: document.getElementById('script-text').value, broll: brollPayload(), chart_line: chartLinePayload(),
+        body: JSON.stringify({project, script: document.getElementById('script-text').value, orig_script: txt('script-orig'), broll: brollPayload(), chart_line: chartLinePayload(),
           sub_y: subYNorm(),            // 차트 나열을 미리보기와 같은 자리에
           effect_dur: extrasOn() && chk('use-effects', true) ? num('effect-dur', 0.4) : 0,
           stroke_size: num('stroke-size', 15) / 100})})).json();
@@ -2475,13 +2496,13 @@
     }
   }
 
-  function loadScriptFile(input) {
+  function loadScriptFile(input, id) {
     const f = input.files[0];
     if (!f) return;
     const reader = new FileReader();
     reader.onload = () => {
-      document.getElementById('script-text').value = reader.result;
-      renderBroll();
+      document.getElementById(id).value = reader.result;
+      renderBroll(); saveWorkSoon();
       log(`대본 불러오기 완료: ${f.name} (${reader.result.length}자)`, 'ok');
     };
     reader.readAsText(f, 'utf-8');
