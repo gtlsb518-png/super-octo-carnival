@@ -7644,7 +7644,7 @@ if __name__ == "__main__":
         threading.Thread(target=_open, daemon=True).start()
 
         print("=" * 52)
-        print("  CapCut Agent 실행 중 (2026-12-22 · 말끝 안 잘리게 판)")
+        print("  CapCut Agent 실행 중 (2026-12-22 · 차트 나열은 !차트! 만 판)")
         print(f"  브라우저에서 접속: {url}")
         print("  종료: 이 창에서 Ctrl+C")
         print("=" * 52, flush=True)
