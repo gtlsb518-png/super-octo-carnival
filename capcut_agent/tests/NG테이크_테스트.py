@@ -193,4 +193,39 @@ allr = [(0.0, 1.0, 0, 0), (1.9, 2.0, 0, 0), (2.05, 3.0, 0, 0)]
 o = sv.extend_clip_tails([(0.0, 1.0, 0, 0), (1.9, 2.0, 0, 0), (2.05, 2.5, 0, 0)], allr, au, 6.0)
 assert 1.2 <= o[0][1] <= 1.3 and o[1][1] <= 2.05 and o[2][1] == 2.5, o
 assert o[0][3] == o[1][2] and o[1][3] == o[2][2], o
+# ── C4624 진짜 소리로 찾은 것 ──
+# 작게 말한 조각: 대본 문장 안의 말이면 살리고, 말이 없으면 안 넣는다
+loud = [(0.0, 1.5, 0, 0), (4.0, 5.0, 0, 0)]
+q = sv.quiet_speech(loud, [(0.0, 3.0, 0, 0), (4.0, 5.2, 0, 0)])
+assert len(q) == 1 and abs(q[0][0] - 1.5) < 0.04 and abs(q[0][1] - 3.0) < 0.04, q
+assert [k[3] for k in sv.with_quiet(loud, q)][:-1] == [k[2] for k in sv.with_quiet(loud, q)][1:]
+k, s = make([(0.0, W("눈치챈 외국인이랑 기관은")), (1.2, W("어제부터 동시에 담기 시작한 거지", .3))])
+LINE = "눈치챈 외국인이랑 기관은 어제부터 동시에 담기 시작한 거지."
+nk, ns, st = sv.pick_sentence_takes(k, s, LINE, [(1.2, 2.7)])
+assert abs(max(b for _a, b, *_ in nk) - 2.7) < 0.05, nk
+s[1]["words"] = []
+nk, ns, st = sv.pick_sentence_takes(k, s, "눈치챈 외국인이랑 기관은.", [(1.2, 2.7)])
+assert max(b for _a, b, *_ in nk) < 1.2, nk
+# 문장 중간에 긴 엔지가 끼면 건너뛰고 뒤엣것을 쓴다
+k, s = make([(0.0, W("천장만 뚫어주면")), (1.5, W("올해 일월 고점 오만원까지")), (3.5, W("뚫어주면 뭐더라")),
+             (5.0, W("올해 일월 고점 오만원까지 넘게 열려 있어"))])
+nk, ns, st = sv.pick_sentence_takes(k, s, "천장만 뚫어주면 올해 일월 고점 오만원까지 넘게 열려 있어.")
+assert nk[0][0] < 0.05 and nk[-1][0] >= 4.95 and len(nk) == 2, (nk, ns)
+# 앞 클립을 빼고 다시 들어도 문장이 다 들리면 앞은 엔지
+k, s = make([(0.0, W("일단")), (0.6, W("삼성은 다음 달 로봇을 공개해"))])
+TRUE = {0: W("일단 삼"), 1: W("일단 삼성은 다음 달 로봇을 공개해", .3)}
+def listen(g):
+    out = []
+    for i in g:
+        t = k[i][0]
+        for w, d in TRUE[i]:
+            out.append({"word": w, "start": t, "end": t + d}); t += d
+    return out
+nk, ns, st = sv.pick_sentence_takes(k, s, "일단 삼성은 다음 달 로봇을 공개해.")
+assert nk[0][0] < 0.05 and sv.relisten_heads(k, s, st["spans"], listen) == 1
+nk, ns, st = sv.pick_sentence_takes(k, s, "일단 삼성은 다음 달 로봇을 공개해.")
+assert nk[0][0] >= 0.55, nk
+# 대본보다 더 말한 곳은 말한 대로 자막
+nk, ns, st = pick("근데 여기서 진짜 돈 냄새 나는 포인트.", [(0.0, W("근데 여기서 진짜 돈 냄새 진동하는 포인트"))])
+assert "진동하는" in ns[0]["text"] and "나는" not in ns[0]["text"], ns
 print("NG 테이크 테스트 통과")

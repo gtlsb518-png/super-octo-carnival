@@ -425,12 +425,12 @@
         필요한 컷이 잘려 나가면 이것만 끄고 다시 돌려 보세요.
       </div>
       <label style="display:flex; align-items:center; gap:8px; cursor:pointer; font-size:12px; margin-top:10px;">
-        <input type="checkbox" id="asr-group" style="accent-color:var(--accent);"
+        <input type="checkbox" id="asr-group" checked style="accent-color:var(--accent);"
           onchange="try{localStorage.setItem('asr-group', this.checked ? '1' : '0')}catch(e){}" />
         <span>👂 <b>이어서 말한 건 한 번에 듣기</b> (받아쓰기가 더 정확하고 빨라요)</span>
       </label>
       <div style="font-size:11px; color:var(--dim); margin-top:4px; line-height:1.6; padding-left:22px;">
-        끄면 예전처럼 잘린 클립마다 따로 들어요. 아주 짧은 클립에 엉뚱한 자막이 나오면 켜 보세요.
+        고른 문장마다 앞에 엔지가 붙었는지도 다시 들어 봐요. 끄면 예전처럼 잘린 클립마다 따로 들어요.
       </div>
     </div>
   </div>
@@ -953,7 +953,7 @@
     const ngShort = chk('ng-on') ? num('ng-short', 1.5) : 0;
 
     const xhr = new XMLHttpRequest();
-    xhr.open('POST', `/api/process?video_path=${encoded}&noise_db=${noiseDb}&min_silence=${minSil}&use_subtitle=${useSub}&ratio=${encodeURIComponent(ratio)}&max_sub_chars=${maxChars}${ratio === '9:16' ? '&sub_y=' + subYNorm() : ''}&head_trim=${headTrim}&tail_trim=${tailTrim}&min_clip=${minClip}&ng_short=${ngShort}&ng_restart=${chk('ng-restart', true)}&auto_noise=${autoNoise}&gain_db=${Math.max(0, Math.min(20, val('gain-db', 17)))}&split_audio=${chk('split-audio', false)}&script_takes=${chk('script-takes', true)}&last_complete=${chk('last-complete', true)}&asr_group=${chk('asr-group', false)}`);
+    xhr.open('POST', `/api/process?video_path=${encoded}&noise_db=${noiseDb}&min_silence=${minSil}&use_subtitle=${useSub}&ratio=${encodeURIComponent(ratio)}&max_sub_chars=${maxChars}${ratio === '9:16' ? '&sub_y=' + subYNorm() : ''}&head_trim=${headTrim}&tail_trim=${tailTrim}&min_clip=${minClip}&ng_short=${ngShort}&ng_restart=${chk('ng-restart', true)}&auto_noise=${autoNoise}&gain_db=${Math.max(0, Math.min(20, val('gain-db', 17)))}&split_audio=${chk('split-audio', false)}&script_takes=${chk('script-takes', true)}&last_complete=${chk('last-complete', true)}&asr_group=${chk('asr-group', true)}`);
 
     xhr.setRequestHeader('Content-Type', 'application/json');
 
