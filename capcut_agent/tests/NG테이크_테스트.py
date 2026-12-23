@@ -228,4 +228,13 @@ assert nk[0][0] >= 0.55, nk
 # 대본보다 더 말한 곳은 말한 대로 자막
 nk, ns, st = pick("근데 여기서 진짜 돈 냄새 나는 포인트.", [(0.0, W("근데 여기서 진짜 돈 냄새 진동하는 포인트"))])
 assert "진동하는" in ns[0]["text"] and "나는" not in ns[0]["text"], ns
+# ── C4633: 쉼표 없는 긴 문장 — 앞부분에 바로 이어 말하다 만 뒷부분 말고, 나중에 끝까지 다시 말한 뒷부분 ──
+LONG = "컵 천장인 10월 고점만 뚫어주면 5월 고점까지 60% 넘게 열려 있어. 이 히든 종목의 이름부터 알려줄게."
+k, s = make([(0.0, W("컵 천장인 10월 고점만 뚫어주면")), (3.0, W("5월 고점까지 60% 넘게")),
+             (12.0, W("5월 고점까지 60% 넘게 열려있어")), (16.0, W("이 히든 종목의 이름부터 알려줄게"))])
+nk, ns, st = sv.pick_sentence_takes(k, s, LONG)
+txt = " ".join(x["text"] for x in ns)
+assert "열려 있어" in txt and not any(2.9 < a < 11 for a, *_ in nk) and not st["short"], (nk, txt)
+k, s = make([(0.0, W("컵 천장인 10월 고점만 뚫어주면")), (3.0, W("5월 고점까지 60% 넘게")), (16.0, W("이 히든 종목의 이름부터 알려줄게"))])
+assert len(sv.pick_sentence_takes(k, s, LONG)[2]["short"]) == 1        # 끝까지 말한 게 없으면 알려 준다
 print("NG 테이크 테스트 통과")

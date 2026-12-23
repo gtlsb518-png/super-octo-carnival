@@ -2146,6 +2146,8 @@ def _break_score(word: str, next_word: str = "", prev_word: str = "") -> int:
     if next_word and _is_number_token(next_word):
         return 0                         # '삼화콘덴서 / +26%' 처럼 이름과 수치를 안 뗀다
                                          # (조사·어미로 끝나는 말은 위에서 이미 걸러졌다)
+    if nx and re.fullmatch(r"\d{1,2}월", core):
+        return 0                         # '10월 / 고점만' — 달 이름은 뒷말과 한 덩어리
     return 10                            # 그 밖 (관형형 등 — 끊으면 어색)
 
 
@@ -2347,6 +2349,14 @@ _DP_CONJUNCTIONS = {"그리고", "그래서", "하지만", "그런데", "그러�
                     "한편", "즉", "따라서", "그러면", "특히", "결국", "근데"}
 
 
+# 끊는 자리 비용값 — 손편집본 7개(끊은 자리 460여 곳)에 맞춤 (2026-12-23, scratchpad/c4633/tune.py)
+_BRK = {"zero": 14.0, "adn": 4.0, "none": 2.2, "part": 1.0, "adn2": 0.0,
+        "short0": 2.0, "short1": 1.0, "gen": 2.0, "adv": 3.0, "light": 4.0, "slack": 0.0,
+        "over": 0.28, "under": 0.5, "piece": 0.15, "subj": 0.6}
+# 뒤 서술어에 붙는 짧은 부사 — 뒤에서 끊으면 '콕 / 집어서', '가만 / 안 두겠다고' 처럼 갈라진다
+_TIGHT_ADVERBS = {"콕", "딱", "싹", "꼭", "잘", "못", "안", "더", "덜", "다", "가만", "꽉", "쭉", "확", "쏙", "톡톡", "바로", "직접", "다시", "크게"}
+
+
 def _dp_break_cost(words: list[dict], j: int, group_len: int) -> float:
     """words[j-1] 뒤에서 끊는 비용. 낮을수록 좋은 자리."""
     last, nxt = words[j - 1]["word"], words[j]["word"]
@@ -2355,13 +2365,13 @@ def _dp_break_cost(words: list[dict], j: int, group_len: int) -> float:
     if score < 0:
         cost = 100.0                     # 숫자 쪼개기 = 절대 금지
     elif score == 0:
-        cost = 14.0                      # 이름+수치, 의존명사 앞 등
+        cost = _BRK["zero"]              # 이름+수치, 의존명사 앞 등
     elif score <= 5:
-        cost = 5.5                       # 관형형·꾸미는 말 뒤
+        cost = _BRK["adn"]               # 관형형·꾸미는 말 뒤
     elif score <= 10:
-        cost = 2.2                       # 문법 신호 없음
+        cost = _BRK["none"]              # 문법 신호 없음
     elif score < 50:
-        cost = 1.0                       # 조사 뒤
+        cost = _BRK["part"]              # 조사 뒤
     elif score < 60:
         cost = -0.4                      # 종결·절 꼬리
     elif score < 80:
@@ -2381,10 +2391,23 @@ def _dp_break_cost(words: list[dict], j: int, group_len: int) -> float:
             ("잖아", "거야", "이야", "예요", "어요", "아요", "죠"))
         cost -= 6.0 if final_like else (4.0 if strong else 1.8)
     if _is_adnominal_word(last.rstrip(",.?!")):
-        cost += 3.5                      # '물린 / 사람들' 관형형 뒤는 더 강하게 금지
+        cost += _BRK["adn2"]             # '물린 / 사람들' 관형형 뒤
+    core = last.rstrip(",.?!")
+    if score < 80:
+        if core.endswith("의") and len(core) > 1:
+            cost += _BRK["gen"]          # '중국의 / 보복 카드'
+        if core in _TIGHT_ADVERBS:
+            cost += _BRK["adv"]
+        if core.endswith(("기로", "게", "수", "다고", "라고", "자고")) and re.match(r"(한|할|하는|했|있|없|된|되)", nxt):
+            cost += _BRK["light"]        # '넣기로 / 한', '쓸 수 / 있게'
+        if score <= 10 and (re.fullmatch(r"\d{1,2}월", core) or
+                            (j >= 2 and words[j - 2]["word"] == "진짜")):
+            cost += 12.0                 # '10월 / 고점만', '진짜 돈 / 냄새 나는'
+        if re.search(r"(이|가|은|는|에서는|에서|랑|한테)$", core) and score >= 30:
+            cost -= _BRK["subj"]         # 주어·자리말 뒤
     if group_len < 7 and score < 80 and not final_like:
         # 너무 짧은 조각에서 약한 신호로 끊지 않기
-        cost += (7 - group_len) * (3.0 if score <= 10 else 0.7)
+        cost += (7 - group_len) * (_BRK["short0"] if score <= 10 else _BRK["short1"])
     return cost
 
 
@@ -2412,10 +2435,10 @@ def _dp_chunk_unit(words: list[dict], max_chars: int, tolerance: int) -> list[li
                 break
             if dp[j] == INF:
                 continue
-            over = max(0, length - max_chars)
-            cost = over * over * 0.28                    # 목표보다 긴 쪽 벌점
+            over = max(0.0, length - max_chars - _BRK["slack"])
+            cost = over * over * _BRK["over"]                    # 목표보다 긴 쪽 벌점
             if length < max_chars:                       # 짧은 쪽은 약하게
-                cost += ((max_chars - length) / max_chars) ** 2 * 1.2
+                cost += ((max_chars - length) / max_chars) ** 2 * _BRK["under"]
             if length > hard + 2:
                 cost += (length - (hard + 2)) * 3.0
             # 2~3글자 조각 방지. 단, 문장이 끝나고 나온 짧은 강조('놉')는 예외
@@ -2428,7 +2451,7 @@ def _dp_chunk_unit(words: list[dict], max_chars: int, tolerance: int) -> list[li
                 cost += 0.4
             if j < n:
                 cost += _dp_break_cost(words, j, length)
-            cost += 0.15                                 # 조각 수 벌점(과분할 방지)
+            cost += _BRK["piece"]                        # 조각 수 벌점(과분할 방지)
             # 글자에 비해 표시 시간이 너무 짧은 조각은 조금 피한다
             if "tl_start" in words[i] and "tl_end" in words[j - 1]:
                 dur = (words[j - 1]["tl_end"] - words[i]["tl_start"]) / 1e6
@@ -2947,6 +2970,28 @@ def _drop_echo_marks(ws: list[dict], prev: list[dict]) -> list[dict]:
     return ws[k:] if any(key[i:i + 2] in body for i in range(len(key) - 1)) else ws
 
 
+def _split_long_clause(ws: list[dict]) -> list[list[dict]]:
+    """
+    쉼표 없이 길게 쓴 문장은 이어주는 말(-면 -는데 -고 -니까 …) 뒤에서 나눈다. 촬영할 때 그런 데서 끊어 뒷부분만 다시 말하는 일이 많다.
+    (C4633: '컵 천장인 10월 고점만 뚫어주면 | 5월 고점까지 60% 넘게 열려 있어' 를 한 덩어리로 봐서, 바로 이어 말하다 만
+     '…60% 넘게' 를 고르고 10초 뒤 끝까지 다시 말한 것을 버림 → 문장이 통째로 잘림)
+    ※ 모든 문장에 쓰면 조각마다 다른 테이크가 섞여 나빠진다(C4624 94.8→92.1%) — 덜 말한 것이 뽑힌 문장에만 쓴다.
+    """
+    n = [0]
+    for w in ws:
+        n.append(n[-1] + len(w["syl"]))
+    if n[-1] < 16:
+        return [ws]
+    cuts = [k for k in range(1, len(ws)) if n[k] >= 7 and n[-1] - n[k] >= 7 and not ws[k - 1]["opt"]
+            and len(ws[k - 1]["syl"]) >= 2
+            and re.search(r"(면|는데|은데|인데|니까|니깐|면서|지만|라서|아서|어서|해서|려고|거나|다가|[가-힣]고)$", ws[k - 1]["word"])
+            and not re.search(r"(그리고|하고|말고|보고|최고|광고|창고|사고|있는데|라고|다고|자고)$", ws[k - 1]["word"])]
+    if not cuts:
+        return [ws]
+    k = min(cuts, key=lambda k: abs(n[k] - n[-1] / 2))
+    return _split_long_clause(ws[:k]) + _split_long_clause(ws[k:])
+
+
 def _script_units(script_text: str, min_syl: int = 4) -> list[dict]:
     """
     대본 → 구절 목록. 쉼표·문장부호·줄 끝에서 나누고, 너무 짧은 구절('첫째,' '바로')은 이웃과 합친다.
@@ -3021,7 +3066,7 @@ JUMP_LATE = 0.08         # 같은 말을 두 번 했으면 뒤엣것을 쓰게, 
 JUMP_SEC = 12.0          # 이보다 오래 떨어진 말까지 이어 붙이지는 않는다 (다른 테이크끼리 섞임)
 
 
-def pick_sentence_takes(keep_ranges, segments, script_text, quiet=()):
+def pick_sentence_takes(keep_ranges, segments, script_text, quiet=(), _units=None):
     """
     대본 구절마다 '처음부터 끝까지 말한 구간' 하나를 통째로 골라 그 소리만 남긴다. 같은 구절을 여러 번 했으면 마지막 것.
 
@@ -3030,7 +3075,7 @@ def pick_sentence_takes(keep_ranges, segments, script_text, quiet=()):
     여기서는 구간을 통째로 쓰므로 그 안의 말은 잘못 들렸어도 그대로 남는다. 비교는 글자가 아니라 소리(음절)로 한다.
     반환: (keep_ranges, segments, 통계) — select_script_takes 와 같은 모양
     """
-    units = _script_units(script_text)
+    units = _units or _script_units(script_text)
     # 말한 음절 흐름
     words = []
     for s in segments:
@@ -3138,6 +3183,12 @@ def pick_sentence_takes(keep_ranges, segments, script_text, quiet=()):
     while end is not None:
         path.append(nodes[end]); end = best[end][1]
     path.reverse()
+    if _units is None:
+        # 끝까지 말하지 않은 것이 뽑혔거나 못 찾은 긴 문장은, 이어주는 말에서 나눠 한 번 더 고른다
+        short = {ui for ui, c in path if c["tail_lost"] >= 2} | (set(range(len(units))) - {ui for ui, _c in path})
+        again = [{"words": x} for ui, u in enumerate(units) for x in (_split_long_clause(u["words"]) if ui in short else [u["words"]])]
+        if len(again) > len(units):
+            return pick_sentence_takes(keep_ranges, segments, script_text, quiet, again)
     done = sum(c["need"] for _u, c in path)
     allneed = sum(len(w["syl"]) for u in units for w in u["words"] if not w["opt"]) or 1
     info["coverage"] = done / allneed
@@ -3267,6 +3318,9 @@ def pick_sentence_takes(keep_ranges, segments, script_text, quiet=()):
     missing = [" ".join(w["word"] for w in units[k]["words"])
                for k in range(len(units)) if k not in {u for u, _c in path}]
     info["spans"] = [(words[c["a"]]["start"], words[c["b"]]["end"], units[ui]) for ui, c in path]
+    # 그래도 앞뒤를 덜 말한 것뿐인 구절 → 화면에 알려 준다
+    info["short"] = [(words[c["a"]]["start"], words[c["b"]]["end"], " ".join(w["word"] for w in units[ui]["words"]))
+                     for ui, c in path if c["tail_lost"] >= 2]
     info["adlib"] = _left_out_speech(words, ranges, units)
     info.update(applied=True, kept_clips=len(ranges), dropped_clips=len(keep_ranges) - len(used),
                 restart_frags=n_redo, missing=missing)
@@ -3466,13 +3520,24 @@ def _trace_unit(u, c, words, first, last, syl, sub, ins, redo):
             gw.discard(e)
         else:
             break
+    # 건너뛴 뒤 끝에 붙은 말이 대본과 제대로 안 맞으면(뒤 문장 첫말을 끌어다 쓴 것) 이 구절이 아니다
+    #   ('60% 넘게 [열려 있어]' 를 못 말했는데 12초 뒤 '이 히든 종목' 을 '열려 있어' 자리에 맞추던 것)
+    order = sorted(gw)
+    for x, y in zip(order[::-1][1:], order[::-1]):
+        if words[y]["start"] - words[x]["end"] > 1.0:
+            late = [w for w in order if w >= y]
+            strict = sum(1 for i, jj in pair.items() if _owner_word(T[jj], first, last, c) in late and sub(S[i][0], syl[T[jj]]) <= 0.25)
+            if strict < 0.6 * sum(last[w] - first[w] + 1 for w in late):
+                gw -= set(late)
+            break
     if gw:
         gi = sorted(i for i in good if _owner_word(T[pair[i]], first, last, c) in gw)
         for side, lost in ((0, gi[0]), (1, n - 1 - gi[-1])):
             edge = list(range(c["a"], min(gw))) if side == 0 else list(range(c["b"], max(gw), -1))
             while edge:
-                nb = edge[0] + (1 if side == 0 else -1)        # 끝 낱말 바로 안쪽 낱말
-                gap = max(words[nb]["start"] - words[edge[0]]["end"], words[edge[0]]["start"] - words[nb]["end"])
+                # 맞은 낱말부터 이 끝 낱말까지 사이의 제일 긴 쉼 (한 번이라도 쉬었으면 옆 구절이다)
+                run = sorted(edge + [min(gw) if side == 0 else max(gw)])
+                gap = max(words[y]["start"] - words[x]["end"] for x, y in zip(run, run[1:]))
                 if gap <= 0.35 and sum(last[w] - first[w] + 1 for w in edge) <= lost + 1:
                     break
                 edge.pop(0)
@@ -3497,6 +3562,7 @@ def _trace_unit(u, c, words, first, last, syl, sub, ins, redo):
         heard = [sum(last[w] - first[w] + 1 for w in range(c["a"], min(gw))),
                  sum(last[w] - first[w] + 1 for w in range(max(gw) + 1, c["b"] + 1))]
     pair = {i: jj for i, jj in pair.items() if first[c["a"]] <= T[jj] <= last[c["b"]]}
+    good = {i for i in good if i in pair}                # 떼어낸 끝 낱말에 우연히 맞은 글자를 '말했다'로 세지 않게
     # 음절 시각 (낱말 시간을 음절 수로 나눔)
     def t_at(jj, end=False):
         p = T[jj]
@@ -3575,7 +3641,7 @@ def _trace_unit(u, c, words, first, last, syl, sub, ins, redo):
         if wi in done or not u["words"][wi]["opt"]:
             break
         head_opt.append(u["words"][wi])
-    return {"out": out, "cut": cut, "tail_opt": tail_opt, "head_opt": head_opt, "edge": max(0, head - 1 - heard[0]) + max(0, tail - 1 - heard[1])}
+    return {"out": out, "cut": cut, "tail_opt": tail_opt, "head_opt": head_opt, "tail_lost": max(0, tail - 1 - heard[1]), "edge": max(0, head - 1 - heard[0]) + max(0, tail - 1 - heard[1])}
 
 
 def select_script_takes(keep_ranges, segments, script_text, head_trim=0.0, tail_trim=0.0,
@@ -7081,6 +7147,9 @@ async def process_video(
                 if script_text and script_takes:
                     for _miss in (_take_stats.get("missing") or [])[:8]:
                         yield f"data: {json.dumps({'step': 'asr', 'msg': f'⚠ 대본에 있는데 말한 곳을 못 찾은 구절: {_miss}'})}\n\n"
+                    for _a, _b, _txt in (_take_stats.get("short") or [])[:8]:
+                        _ts = f"{int(_a // 60)}:{_a % 60:04.1f}~{int(_b // 60)}:{_b % 60:04.1f}"
+                        yield f"data: {json.dumps({'step': 'asr', 'msg': f'⚠ 끝까지 말한 걸 못 찾아 일부만 들어간 구절 (원본 {_ts}): {_txt}'})}\n\n"
                     for _a, _b, _txt in (_take_stats.get("adlib") or [])[:8]:
                         _ts = f"{int(_a // 60)}:{_a % 60:04.1f}~{int(_b // 60)}:{_b % 60:04.1f}"
                         yield f"data: {json.dumps({'step': 'asr', 'msg': f'⚠ 대본에 없어서 뺀 말 (원본 {_ts}): {_txt}'})}\n\n"
@@ -7963,7 +8032,7 @@ if __name__ == "__main__":
         threading.Thread(target=_open, daemon=True).start()
 
         print("=" * 52)
-        print("  CapCut Agent 실행 중 (2026-12-23 · 새로 시작 한 번에 판)")
+        print("  CapCut Agent 실행 중 (2026-12-23 · 덜 말한 문장·자막 나누기 판)")
         print(f"  브라우저에서 접속: {url}")
         print("  종료: 이 창에서 Ctrl+C")
         print("=" * 52, flush=True)
