@@ -3110,9 +3110,12 @@ def relisten_heads(keep_ranges, segments, spans, listen, cancelled=lambda: False
         for w in u["words"]:
             for ch in w["syl"]:
                 d = OPT_MISS if w["opt"] else 1.0
-                cur = [row[0] + d]
+                cur, ins = [row[0] + d], 1e9
                 for j, y in enumerate(heard, 1):
-                    cur.append(min(row[j - 1] + _syl_cost(ch, y), row[j] + d, cur[j - 1] + 0.9))
+                    # 문장 중간을 두 번 말해 끼어든 말은 길어도 앞이 엔지인지와 상관없다 → 한 번만 벌점
+                    #   (C4645 '앞으로 | 앞으로 현대차 … 핵심 종목만 추려서 | 핵심 종목만 추려서' 에서 벌점이 쌓여 앞 엔지를 못 뗌)
+                    ins = min(cur[j - 1] + 0.9, ins)
+                    cur.append(min(row[j - 1] + _syl_cost(ch, y), row[j] + d, ins))
                 row = cur
         return min(row), len(heard)
     found = 0
@@ -3199,6 +3202,34 @@ def recheck_takes(keep_ranges, segments, info, audio, total: float, cancelled=la
         w = {"word": word, "start": a, "end": b}
         sg = sg[:i] + [{"start": a, "end": b, "text": word, "words": [w], "heard": [dict(w)]}] + sg[i:]
     return kr, sg, [(a, b) for a, b, _w in tails], heads, len(tails)
+
+
+def refine_takes(keep_ranges, segments, script, quiet, got, audio, total: float, cancelled=lambda: False, rounds: int = 3):
+    """
+    recheck_takes → 다시 고르기를 되풀이한다. 다시 고르면서 다른 테이크로 바뀌거나 새로 들린 문장은 아직 검사 안 한 것이라
+    한 번 더 본다 (C4645: '운전자가 | 운전자가 없는', '구글을 비롯해서 |' 가 바뀐 뒤 검사 없이 남았다). 이미 본 문장은 다시 안 듣는다.
+    반환: (클립, 받아쓰기, 작은 소리 조각, 고른 결과, 앞 엔지 수, 끝말 수)
+    """
+    seen, quiet, heads, tails = set(), list(quiet), 0, 0
+    for k in range(rounds):
+        info = got[2]
+        key = lambda x: (round(x[0], 1), round(x[1], 1), x[2]["words"][0]["word"])
+        todo = [x for x in info.get("spans") or [] if key(x) not in seen]
+        if cancelled() or not todo:
+            break
+        seen.update(key(x) for x in todo)
+        for g in segments:
+            g.pop("split_of", None); g.pop("ng_head", None)
+        kr, sg, q2, nh, nt = recheck_takes(keep_ranges, segments, {"spans": todo, "lost_tail": info.get("lost_tail") if not k else []},
+                                           audio, total, cancelled)
+        if not nh and not nt:
+            break
+        keep_ranges, segments, quiet = kr, sg, quiet + q2
+        heads += nh; tails += nt
+        got = pick_sentence_takes(keep_ranges, segments, script, quiet)
+        if not got[2].get("applied"):
+            break
+    return keep_ranges, segments, quiet, got, heads, tails
 
 
 def _is_count_head(ws: list[dict]) -> bool:
@@ -7652,20 +7683,16 @@ async def process_video(
                         yield f"data: {json.dumps({'step': 'asr', 'msg': '고른 문장마다 앞에 엔지가 붙었는지 다시 들어 봅니다...'})}\n\n"
                         try:
                             _au = await _loop.run_in_executor(None, load_audio_16k, video)
-                            _nh = 0
+                            _nh = _nt = 0
                             if _au is not None:
                                 async with _asr_lock:
-                                    keep_ranges, raw_subs, _q2, _nh, _nt = await _loop.run_in_executor(
-                                        None, recheck_takes, keep_ranges, raw_subs, _got[2], _au, duration, _cancel_event.is_set)
-                                _quiet = list(_quiet) + _q2
+                                    keep_ranges, raw_subs, _quiet, _got, _nh, _nt = await _loop.run_in_executor(
+                                        None, refine_takes, keep_ranges, raw_subs, marked_script, _quiet, _got, _au, duration, _cancel_event.is_set)
                             _au = None
                             if _nt:
                                 yield f"data: {json.dumps({'step': 'asr', 'msg': f'짧게 말한 끝말 {_nt}곳 찾음'})}\n\n"
-                            if _nh or _nt:
-                                if _nh:
-                                    yield f"data: {json.dumps({'step': 'asr', 'msg': f'문장 앞에 붙은 엔지 {_nh}곳 찾음'})}\n\n"
-                                _got = await _loop.run_in_executor(
-                                    None, pick_sentence_takes, keep_ranges, raw_subs, marked_script, _quiet)
+                            if _nh:
+                                yield f"data: {json.dumps({'step': 'asr', 'msg': f'문장 앞에 붙은 엔지 {_nh}곳 찾음'})}\n\n"
                         except Exception as _ex:
                             print("앞 엔지 다시 듣기 실패:", _ex)
                     _got[2].pop("spans", None); _got[2].pop("lost_tail", None)
@@ -8625,7 +8652,7 @@ if __name__ == "__main__":
         threading.Thread(target=_open, daemon=True).start()
 
         print("=" * 52)
-        print("  CapCut Agent 실행 중 (2026-12-25 · 자막 자리 캡컷에 반영 판)")
+        print("  CapCut Agent 실행 중 (2026-12-25 · 자막 자리 캡컷 반영·앞 엔지 되풀이 검사 판)")
         print(f"  브라우저에서 접속: {url}")
         print("  종료: 이 창에서 Ctrl+C")
         print("=" * 52, flush=True)
