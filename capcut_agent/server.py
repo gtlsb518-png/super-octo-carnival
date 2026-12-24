@@ -1307,6 +1307,17 @@ def keep_words_in_clip(raw: list[dict], ks: float, ke: float,
     return []
 
 
+def unstretch_word(w: dict, clips) -> dict:
+    """쉬고 나서 한 말인데 시작을 쉬기 전으로 길게 적은 낱말 → 뒤 클립에서 시작한 것으로 고친다.
+    (C4645 '바로 HL만도야 | 차트 봐봐' 의 '차트' 436.88~438.42 → 앞 클립 자막에 붙었다)"""
+    n = len(re.sub(r"[^0-9A-Za-z가-힣]", "", w["word"]))
+    if w["end"] - w["start"] > 0.25 * n + 0.25:
+        on = [k for k in clips if min(w["end"], k[1]) - max(w["start"], k[0]) > 0.05]
+        if len(on) >= 2:
+            return {**w, "start": max(w["start"], on[-1][0])}
+    return w
+
+
 def hear_clips(audio, keep_ranges, g: list[int]) -> list[dict]:
     """이웃한 클립들(번호 목록)을 원본 소리 그대로 한 번에 듣는다. 앞뒤 여유 0.15초는 잘라낸 무음 안에서만."""
     ks, ke = keep_ranges[g[0]][0], keep_ranges[g[-1]][1]
@@ -1463,6 +1474,7 @@ def transcribe_all_clips(video_path: Path,
     def one_group(g: list[int]) -> None:
         if not (progress is not None and progress.get("cancel")):
             for w in hear_fully(g):
+                w = unstretch_word(w, [keep_ranges[i] for i in g])
                 mid = (w["start"] + w["end"]) / 2
                 k = min(g, key=lambda i: max(keep_ranges[i][0] - mid, mid - keep_ranges[i][1], 0.0))
                 buckets[k].append(w)
@@ -2318,6 +2330,8 @@ def _rebalance_tail(groups: list[list[dict]], hard: int) -> list[list[dict]]:
         if _group_len(new_prev) < 3 or _group_len(new_last) > hard:
             break
         sc = _break_score(new_prev[-1]["word"], new_last[0]["word"])
+        if _one_chunk(new_prev[-1]["word"], new_last[0]["word"].strip(",.?!"), sc):
+            sc = -50                     # '매수 / 타점부터', '한국 / 회사는' 으로 옮겨 끊지 않게
         balance = -abs(_group_len(new_prev) - _group_len(new_last))
         if best is None or (sc, balance) > (best[2], best[3]):
             best = (new_prev, new_last, sc, balance)
@@ -2370,6 +2384,27 @@ _TIGHT_ADVERBS = {"콕", "딱", "싹", "꼭", "잘", "못", "안", "더", "덜",
 
 # 한 글자 꾸미는 말 — 앞말과 한 덩어리 ('구글 웨이모한테 갈 / 무인 택시')
 _SHORT_ADNOMINAL = {"갈", "줄", "할", "볼", "쓸", "올", "살", "탈", "될", "간", "온", "준", "산", "된"}
+
+
+_HEAD_NOUNS = ("회사", "부품", "종목", "센서", "패턴", "관련주", "냄새", "포인트", "공장", "관절", "뉴스", "택시")
+
+
+def _one_chunk(a: str, b: str, score: int) -> bool:
+    """a 와 b 사이를 끊으면 안 되는 한 덩어리인가 (손편집본 8개에서 한 번도 안 끊은 짝)."""
+    if a in ("매수", "매도") and b.startswith("타점"):
+        return True
+    if a == "이번" and re.match(r"(달|주|해)", b) or a == "싹" and b == "다":
+        return True
+    if a in ("한", "두", "세", "네", "몇") and re.match(r"(명|번|개|곳|달|주|대|배|종목)", b):
+        return True
+    if re.search(r"\d(시)$", a) and b.startswith("반") or re.search(r"(\d|한|두|세|몇)\s?(주|달|년|일)$", a) and re.match(r"(전|뒤|후)", b):
+        return True
+    if re.search(r"(고|혀|려|져|아|어)$", a) and re.match(r"있(는|던|을|고|지|어|다|잖|거)", b) and len(a) > 1:
+        return True                      # '들고 / 있는', '갇혀 / 있던'
+    if a == "돈" and b.startswith("냄새") or a == "냄새" and re.match(r"(나는|진동하는)", b) or a == "바닥" and b.startswith("다지기"):
+        return True
+    return score <= 10 and len(a) >= 2 and b.startswith(_HEAD_NOUNS) and not _is_adnominal_word(a) \
+        and not re.search(r"(을|를|은|는|이|가|에|의|로|랑|게|고|면|한|던|된|진)$", a)
 
 
 def _dp_break_cost(words: list[dict], j: int, group_len: int) -> float:
@@ -2425,6 +2460,8 @@ def _dp_break_cost(words: list[dict], j: int, group_len: int) -> float:
         if re.search(r"\d(%|퍼센트|배|만?원)$", core) and re.match(r"(넘게|이상|이하|가까이|정도|미만)", nx) \
                 or re.search(r"(하루|이틀|사흘|나흘|며칠|\d(일|주|달|년))$", core) and re.match(r"(연속|동안|내내|만에|치[를가은는]?$)", nx):
             cost += 12.0                 # '50% / 넘게', '사흘 / 연속으로' (C4645)
+        if _one_chunk(core, nx, score):
+            cost += 12.0                 # '핵심 / 부품을', '매수 / 타점부터', '이번 / 달' — 한 덩어리인 말
         if (nx in _SHORT_ADNOMINAL or len(nx) == 2 and _is_adnominal_word(nx)) and not last.endswith((",", ".", "?", "!")):
             cost += _BRK["vadn"]         # '웨이모한테 / 갈 무인 택시', '돈 냄새 / 나는 포인트' — 짧은 꾸미는 말은 앞말에 붙는다
         if len(core) > 1 and (core.endswith(("을", "를")) and len(nx) <= 5 or
@@ -3066,16 +3103,32 @@ def relisten_heads(keep_ranges, segments, spans, listen, cancelled=lambda: False
         if not cut and richer is None:
             continue
         found += 1
+        if cut and best:                    # 다시 들은 것이 끝말을 빠뜨렸으면 처음 들은 끝말을 붙인다 ('운전자가 없는 [차는]')
+            e = best[-1]["end"]
+            more = [w for w in heard0 if (w["start"] + w["end"]) / 2 > e and w["start"] >= e - 0.2]
+            if more and miss(u, best + more)[0] < miss(u, best)[0] - 0.9:
+                best = best + [{**w, "start": max(w["start"], e)} for w in more]
         for i in g[:cut]:
             segments[i]["ng_head"] = True
         for part, ws in ((g[:cut], listen(g[:cut])), (g[cut:], best)) if cut else ((g[richer[0]:], richer[1]),):
-            for i in part:
-                segments[i]["heard"] = []
+            got: dict[int, list[dict]] = {i: [] for i in part}
             for w in ws:
+                w = unstretch_word(w, [keep_ranges[i] for i in part])
                 mid = (w["start"] + w["end"]) / 2
                 i = min(part, key=lambda i: max(keep_ranges[i][0] - mid, mid - keep_ranges[i][1], 0.0))
                 ks, ke = keep_ranges[i][0], keep_ranges[i][1]
-                segments[i]["heard"].append({**w, "start": min(max(w["start"], ks), ke), "end": min(max(w["end"], ks), ke)})
+                got[i].append({**w, "start": min(max(w["start"], ks), ke), "end": min(max(w["end"], ks), ke)})
+            for i in part:
+                if part[0] == g[0]:
+                    # 앞 문장과 같이 쓰는 클립인데 다시 들은 것이 앞 문장 말을 빠뜨렸으면 원래 것을 남긴다 ('없는 차는 | 누가' 의 '차는')
+                    def front(l):
+                        return [w for w in l if (w["start"] + w["end"]) / 2 < t0 - 0.02]
+                    def n_syl(l):
+                        return sum(len(_sound_syllables(w["word"])) for w in l)
+                    old = front(segments[i].get("heard") or segments[i].get("words") or [])
+                    if n_syl(old) > n_syl(front(got[i])):
+                        got[i] = old + [w for w in got[i] if w not in front(got[i])]
+                segments[i]["heard"] = got[i]
             for i in part:
                 segments[i]["words"] = [{k2: v for k2, v in w.items()} for w in segments[i]["heard"]]
                 segments[i]["text"] = " ".join(w["word"] for w in segments[i]["words"])
@@ -3496,6 +3549,87 @@ def pick_sentence_takes(keep_ranges, segments, script_text, quiet=(), _units=Non
 TAIL_MIN, TAIL_MAX = 0.08, 0.35      # 말끝 여유(초): 적어도 이만큼 / 소리가 잦아들 때까지 최대 이만큼
 
 
+def _short_first_sound(a: float, b: float, all_ranges, db) -> float:
+    """
+    무음에서 시작한 클립 바로 앞(0.25초 안)에 짧고 큰 소리(0.08~0.3초)가 버려져 있으면 그 앞에서 시작한다.
+    '일|단' 처럼 첫 글자만 톡 끊어 말하면 무음 컷이 너무 짧다고 버린다 (C4645 97.8초 — 사용자가 손으로 되살림).
+    """
+    if not any(abs(a - k[0]) <= 0.05 for k in all_ranges):
+        return a
+    prev = max((k[1] for k in all_ranges if k[1] <= a), default=0.0)
+    loud = sorted(db[int(a * 100):int(b * 100) + 1])
+    if not loud:
+        return a
+    loud = float(loud[int(len(loud) * 0.7)])
+    lo = max(int(prev * 100) + 8, int((a - 0.6) * 100), 0)
+    j = int(a * 100) - 3
+    while j > lo and db[j] < loud - 14.0:                # 사이 쉼
+        j -= 1
+    if j <= lo or a - j / 100 > 0.25:
+        return a
+    i = j
+    while i > lo and db[i - 1] >= loud - 20.0:
+        i -= 1
+    if i <= lo or not 0.08 <= (j - i + 1) / 100 <= 0.3 or max(db[i:j + 1]) < loud - 4.0:
+        return a
+    return snap_to_frame(max(i / 100 - 0.03, prev))
+
+
+def snap_inner_cuts(keep_ranges, all_ranges, audio):
+    """
+    쉬지 않고 이어진 소리 안을 자른 자리(앞 엔지 | 오케이)를 진짜로 소리가 꺼지는 데로 옮긴다.
+    받아쓰기 낱말 시각은 0.2~0.3초쯤 이르게 적히는 일이 많아, 그대로 자르면 앞 엔지 꼬리가 '이어지는 부분'에 남는다
+    (C4624 '이게 바로 | 이게 바로 오늘': 210.63 → 210.97 = 손편집본, C4645 '운전자가 | 운전자가 없는': 321.73 → 321.93).
+    깊게(14dB) 꺼지는 데가 없으면 그대로 둔다. 무음에서 끊긴 클립 끝은 안 건드린다.
+    """
+    if audio is None or len(audio) < WHISPER_SR:
+        return keep_ranges
+    import numpy as np
+    step = int(0.01 * WHISPER_SR)
+    fr = audio[:len(audio) // step * step].reshape(-1, step)
+    pw = np.convolve((fr * fr).mean(axis=1), np.ones(3) / 3, "same")
+    db = 10 * np.log10(np.maximum(pw, 1e-10))
+    out, cur = [], 0
+    for a, b, *_x in keep_ranges:
+        def dip(t, lo, hi):
+            """t 근처 [lo, hi] 에서 제일 깊게 꺼진 구간 (시작, 끝) 초. 없으면 None."""
+            home = next((k for k in all_ranges if k[0] - 0.01 <= t <= k[1] + 0.01), None)
+            if home is None or t - home[0] <= 0.05 or home[1] - t <= 0.05:
+                return None                              # 무음에서 끊긴 자리
+            i0, i1 = int(max(lo, home[0] + 0.05) * 100), int(min(hi, home[1] - 0.05) * 100)
+            if i1 - i0 < 5:
+                return None
+            loud = float(np.percentile(db[int(home[0] * 100):int(home[1] * 100) + 1], 80))
+            k = i0 + int(np.argmin(db[i0:i1]))
+            if db[k] > loud - 14.0:
+                return None
+            top = max(db[k] + 6.0, loud - 20.0)
+            x = y = k
+            while x > i0 and db[x - 1] <= top:
+                x -= 1
+            while y < i1 and db[y + 1] <= top:
+                y += 1
+            return x / 100, (y + 1) / 100
+        d = dip(a, a - 0.12, min(a + 0.4, b - 0.3))
+        home = next((k for k in all_ranges if k[0] + 0.05 < a < k[1]), None)
+        nxt = next((k[0] for k in sorted(all_ranges) if home and k[0] > home[1] + 0.1), None)
+        if home and home[1] - a <= 0.15 and nxt is not None and nxt < b - 0.3:
+            a = snap_to_frame(nxt)           # 앞 엔지 꼬리 한 토막 뒤 바로 쉼 → 쉰 뒤부터 (C4623 '바로 | 바로 두산에너빌리티')
+        elif d:
+            a = snap_to_frame(max(d[1] - 0.02, d[0]))
+        elif home and a - home[0] <= 0.15:
+            a = snap_to_frame(home[0])       # 쉼 바로 뒤 첫소리를 자른 것 (C4623 '[디]엘이앤씨')
+        a = _short_first_sound(a, b, all_ranges, db)
+        d = dip(b, max(b - 0.12, a + 0.3), b + 0.35)
+        if d:
+            b = snap_to_frame(min(d[0] + 0.04, d[1]))
+        if out and a < out[-1][1]:
+            a = out[-1][1]
+        n = sec_to_us(b) - sec_to_us(a)
+        out.append((a, b, cur, cur + n)); cur += n
+    return out
+
+
 def extend_clip_tails(keep_ranges, all_ranges, audio, total: float):
     """
     클립 끝을 끝소리가 잦아들 때까지 조금 늘린다 (사용자 C4624: "마지막 말하는 부분이 잘려", 손편집본은 끝을 0.1~0.3초씩 살림).
@@ -3503,14 +3637,15 @@ def extend_clip_tails(keep_ranges, all_ranges, audio, total: float):
     쉬지 않고 이어진 말 중간을 자른 클립(엔지 도려낸 자리)은 늘리지 않는다 — 옆 엔지가 딸려 들어온다.
     keep_ranges: 고른 클립 / all_ranges: 무음 컷 직후 클립 전부 (다음 소리를 침범하지 않게) / audio: 16kHz 배열 또는 None
     """
+    keep_ranges = snap_inner_cuts(keep_ranges, all_ranges, audio)
     out, cursor = [], 0
     step = int(0.02 * WHISPER_SR)
-    fade = -50.0                          # 이보다 작아지면 끝소리가 다 잦아든 것 = 이 영상 배경 소음 + 8dB
+    fade = -46.0                          # 이보다 작아지면 끝소리가 다 잦아든 것 = 이 영상 배경 소음 + 8dB (손편집 끝 81곳: -50 이면 30곳이 0.12초 넘게 길었음)
     if audio is not None and len(audio) > step * 50:
         import numpy as np
         fr = audio[:len(audio) // step * step].reshape(-1, step)
         db_all = 10 * np.log10(np.maximum((fr * fr).mean(axis=1), 1e-10))
-        fade = min(max(float(np.percentile(db_all, 10)) + 8.0, -50.0), -40.0)
+        fade = min(max(float(np.percentile(db_all, 10)) + 8.0, -46.0), -40.0)
     starts = sorted(k[0] for k in all_ranges)
     ends = [k[1] for k in all_ranges]
     for i, (a, b, _s, _e) in enumerate(keep_ranges):
@@ -3520,14 +3655,16 @@ def extend_clip_tails(keep_ranges, all_ranges, audio, total: float):
                 lim = min(lim, keep_ranges[i + 1][0])
             ext = TAIL_MIN
             if audio is not None:
-                n, quiet = 0, 0
-                while n * 0.02 < TAIL_MAX and quiet < 2:         # 0.04초 이어 조용하면 끝
+                n, quiet, low = 0, 0, fade
+                if fade <= -46.0 and len(audio) > step * 50:     # 작게 말한 클립은 끝소리도 작다 → 더 조용해질 때까지 ('담고 있는 거지')
+                    low = min(max(float(np.percentile(db_all[int(a / 0.02):int(b / 0.02) + 1], 80)) - 28.0, -50.0), -46.0)
+                while n * 0.02 < TAIL_MAX and quiet < 3:         # 0.06초 이어 조용하면 끝 (잠깐 작아졌다 다시 나는 끝소리까지)
                     k = int(b * WHISPER_SR) + n * step
                     fr = audio[k:k + step]
                     if len(fr) < step:
                         break
                     db = 20 * math.log10(max(float((fr * fr).mean()) ** 0.5, 1e-7))
-                    quiet = quiet + 1 if db < fade else 0
+                    quiet = quiet + 1 if db < low else 0
                     n += 1
                 ext = max(TAIL_MIN, (n - quiet) * 0.02)
             nb = snap_to_frame(min(b + ext, lim))
@@ -8226,7 +8363,7 @@ if __name__ == "__main__":
         threading.Thread(target=_open, daemon=True).start()
 
         print("=" * 52)
-        print("  CapCut Agent 실행 중 (2026-12-24 저녁 · 자막 줄 나누기 12자 맞춤 판)")
+        print("  CapCut Agent 실행 중 (2026-12-24 밤 · 이어지는 자리·끝소리·자막 나누기 점검 판)")
         print(f"  브라우저에서 접속: {url}")
         print("  종료: 이 창에서 Ctrl+C")
         print("=" * 52, flush=True)

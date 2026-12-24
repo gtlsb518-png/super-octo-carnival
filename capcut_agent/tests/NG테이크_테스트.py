@@ -270,4 +270,29 @@ sv._transcribe_array = lambda a, t, *x, **y: [{"word": "챙겨가자", "start": 
 t = sv.find_lost_tails([(0.0, 1.0, 0, 0)], [(1.0, [{"syl": "콜", "word": "콜?"}])], A, 3.0)
 assert len(t) == 1 and t[0][2] == "콜?" and t[0][0] >= 1.0, t
 sv._transcribe_array = old
+# ── 이어지는 자리·클립 끝 (2026-12-24 사용자 요청) ──
+def tone(*spans, n=6.0):
+    x = np.zeros(int(16000 * n), dtype=np.float32) + 1e-4 * np.sign(np.sin(np.arange(int(16000 * n)) * .9)).astype(np.float32)
+    for a, b, v in spans:
+        x[int(a * 16000):int(b * 16000)] = v * np.sin(np.arange(int(b * 16000) - int(a * 16000)) * .3)
+    return x
+# '이게 바로 | 이게 바로 오늘' : 받아쓰기 시각(1.3)이 아니라 소리가 꺼진 데(1.5~1.6) 뒤에서 시작
+A = tone((1.0, 1.5, .1), (1.6, 3.0, .1))
+r = sv.snap_inner_cuts([(1.3, 3.0, 0, 0)], [(1.0, 3.0, 0, 0)], A)
+assert 1.53 <= r[0][0] <= 1.62 and r[0][1] == 3.0, r
+# 앞 엔지 꼬리 0.1초 뒤 쉼 → 쉰 뒤부터 / 무음에서 시작한 클립은 그대로
+A = tone((1.0, 1.3, .1), (1.6, 3.0, .1))
+r = sv.snap_inner_cuts([(1.2, 3.0, 0, 0)], [(1.0, 1.3, 0, 0), (1.6, 3.0, 0, 0)], A)
+assert abs(r[0][0] - 1.6) < .03, r
+A = tone((1.6, 3.0, .1))
+assert abs(sv.snap_inner_cuts([(1.6, 3.0, 0, 0)], [(1.6, 3.0, 0, 0)], A)[0][0] - 1.6) < .01
+# '일|단' : 무음 컷이 버린 짧고 큰 첫소리를 되살린다. 작은 소리(숨)는 안 살린다
+A = tone((1.3, 1.45, .1), (1.6, 3.0, .1))
+assert 1.24 <= sv.snap_inner_cuts([(1.6, 3.0, 0, 0)], [(1.6, 3.0, 0, 0)], A)[0][0] <= 1.31
+A = tone((1.3, 1.45, .01), (1.6, 3.0, .1))
+assert abs(sv.snap_inner_cuts([(1.6, 3.0, 0, 0)], [(1.6, 3.0, 0, 0)], A)[0][0] - 1.6) < .01
+# 쉼을 건너 길게 적힌 낱말은 뒤 클립 말
+w = sv.unstretch_word({"word": "차트", "start": 1.4, "end": 3.2}, [(0, 1.8), (3.0, 4.0)])
+assert w["start"] == 3.0
+assert sv.unstretch_word({"word": "바로", "start": 1.0, "end": 1.4}, [(0, 1.2), (1.3, 4.0)])["start"] == 1.0
 print("NG 테이크 테스트 통과")
