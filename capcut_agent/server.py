@@ -3553,7 +3553,7 @@ def pick_sentence_takes(keep_ranges, segments, script_text, quiet=(), _units=Non
     pieces.sort()
     merged = []
     for a, b, ri in pieces:
-        if merged and merged[-1][2] == ri and a - merged[-1][1] <= 0.45:
+        if merged and merged[-1][2] == ri and a - merged[-1][1] <= 0.38:      # 0.4초 넘게 쉰 데는 자른다 (C4646 손편집)
             merged[-1][1] = max(b, merged[-1][1])
         elif b > (merged[-1][1] if merged else 0):
             merged.append([max(a, merged[-1][1]) if merged else a, b, ri])
@@ -3606,7 +3606,35 @@ def pick_sentence_takes(keep_ranges, segments, script_text, quiet=(), _units=Non
     return ranges, segs, info
 
 
-TAIL_MIN, TAIL_MAX = 0.08, 0.35      # 말끝 여유(초): 적어도 이만큼 / 소리가 잦아들 때까지 최대 이만큼
+TAIL_MIN = 0.08      # 소리를 못 잴 때 말끝 여유(초)
+
+
+def voice_end(db, a: float, b: float, lim: float) -> float:
+    """
+    말이 끝난 시각 b(무음 컷)를 손편집처럼 다시 잡는다: 그 클립 말소리보다 14dB 작아지는 데 + 0.05초.
+    '공개될 거야~' 처럼 끝을 길게 끌면 손편집은 세 편(C4624·C4645·C4646) 모두 소리가 줄 때 바로 잘랐다(무음 컷보다 0.1~0.3초 앞).
+    작게 말한 클립은 끝말도 작아서 기준을 더 낮추고, 줄었다가 다시 나는 끝소리는 살린다.
+    손편집 끝 82곳과 평균 차이 0.082 → 0.06초, 0.12초 넘게 긴 곳 18 → 7곳.
+    """
+    import numpy as np
+    seg = db[int(a * 100):int(b * 100)]
+    if len(seg) < 10:
+        return b + TAIL_MIN
+    loud = float(np.percentile(seg, 80))
+    low = max(loud - 14.0 - 0.8 * max(0.0, -20.0 - loud), -46.0)
+    i0, i1 = max(int(b * 100) - 35, int(a * 100) + 10), min(int(min(lim, b + 0.35) * 100), len(db) - 1)
+    ib = min(int(b * 100), i1)
+    k = next((x for x in range(ib, i0, -1) if db[x] >= low), i0)
+    while k + 1 <= i1 and db[k + 1] >= low:
+        k += 1
+    j, dip = k, float(db[k])
+    for x in range(k + 1, i1 + 1):
+        dip = min(dip, float(db[x]))
+        if db[x] >= loud - 24.0 and (db[x] >= dip + 5.0 or x - k >= 12 and float(np.ptp(db[x - 12:x + 1])) <= 2.0):
+            j = x                                        # 다시 났거나, 작아진 채로 고르게 이어지는 끝소리
+        if x > ib and dip < loud - 32.0:
+            break
+    return (j + 1) / 100 + 0.05
 
 
 def _short_first_sound(a: float, b: float, all_ranges, db) -> float:
@@ -3699,13 +3727,11 @@ def extend_clip_tails(keep_ranges, all_ranges, audio, total: float):
     """
     keep_ranges = snap_inner_cuts(keep_ranges, all_ranges, audio)
     out, cursor = [], 0
-    step = int(0.02 * WHISPER_SR)
-    fade = -44.0                          # 이보다 작아지면 끝소리가 다 잦아든 것 = 이 영상 배경 소음 + 8dB (손편집 끝 81곳: -50 이면 30곳이 0.12초 넘게 길었음)
-    if audio is not None and len(audio) > step * 50:
+    db_fine = None
+    if audio is not None and len(audio) > WHISPER_SR:
         import numpy as np
-        fr = audio[:len(audio) // step * step].reshape(-1, step)
-        db_all = 10 * np.log10(np.maximum((fr * fr).mean(axis=1), 1e-10))
-        fade = min(max(float(np.percentile(db_all, 10)) + 8.0, -44.0), -40.0)
+        fr = audio[:len(audio) // 160 * 160].reshape(-1, 160)                # 0.01초 단위 크기
+        db_fine = 10 * np.log10(np.maximum(np.convolve((fr * fr).mean(axis=1), np.ones(3) / 3, "same"), 1e-10))
     starts = sorted(k[0] for k in all_ranges)
     ends = [k[1] for k in all_ranges]
     for i, (a, b, _s, _e) in enumerate(keep_ranges):
@@ -3713,22 +3739,8 @@ def extend_clip_tails(keep_ranges, all_ranges, audio, total: float):
             lim = min([x for x in starts if x > b - 0.01] + [total]) - 0.03
             if i + 1 < len(keep_ranges) and keep_ranges[i + 1][0] > a:
                 lim = min(lim, keep_ranges[i + 1][0])
-            ext = TAIL_MIN
-            if audio is not None:
-                n, quiet, low = 0, 0, fade
-                if fade <= -44.0 and len(audio) > step * 50:     # 작게 말한 클립은 끝소리도 작다 → 더 조용해질 때까지 ('담고 있는 거지')
-                    low = min(max(float(np.percentile(db_all[int(a / 0.02):int(b / 0.02) + 1], 80)) - 28.0, -48.0), -44.0)
-                while n * 0.02 < TAIL_MAX and quiet < 3:         # 0.06초 이어 조용하면 끝 (잠깐 작아졌다 다시 나는 끝소리까지)
-                    k = int(b * WHISPER_SR) + n * step
-                    fr = audio[k:k + step]
-                    if len(fr) < step:
-                        break
-                    db = 20 * math.log10(max(float((fr * fr).mean()) ** 0.5, 1e-7))
-                    quiet = quiet + 1 if db < low else 0
-                    n += 1
-                ext = max(TAIL_MIN, (n - quiet) * 0.02)
-            nb = snap_to_frame(min(b + ext, lim))
-            b = max(b, nb)
+            e = voice_end(db_fine, a, b, lim) if db_fine is not None else b + TAIL_MIN
+            b = max(snap_to_frame(min(e, lim)), a + 0.1)
         d = sec_to_us(b) - sec_to_us(a)
         out.append((a, b, cursor, cursor + d)); cursor += d
     return out
@@ -8435,7 +8447,7 @@ if __name__ == "__main__":
         threading.Thread(target=_open, daemon=True).start()
 
         print("=" * 52)
-        print("  CapCut Agent 실행 중 (2026-12-24 심야 · 손편집처럼 자막 나누기 판)")
+        print("  CapCut Agent 실행 중 (2026-12-25 · 손편집처럼 컷 끝·쉼 자르기 판)")
         print(f"  브라우저에서 접속: {url}")
         print("  종료: 이 창에서 Ctrl+C")
         print("=" * 52, flush=True)

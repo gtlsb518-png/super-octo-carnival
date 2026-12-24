@@ -59,8 +59,8 @@ nk, ns, st = sv.select_script_takes(keep, segs, SCRIPT)
 assert nk[0][1] <= 2.0 + 0.01 and nk[1][0] >= 2.7, nk
 assert "망했다" not in " ".join(s["text"] for s in ns)
 
-# 사이가 짧은 쉼뿐인 가까운 클립은 여전히 하나로 이어져야 한다
-keep, segs = make([(0.0, GOOD), (2.3, TAIL)])
+# 사이가 짧은 쉼(0.3초)뿐인 가까운 클립은 여전히 하나로 이어져야 한다 (0.4초부터는 나눈다 — C4646 손편집)
+keep, segs = make([(0.0, GOOD), (2.2, TAIL)])
 nk, ns, st = sv.select_script_takes(keep, segs, SCRIPT)
 assert len(nk) == 1, nk
 
@@ -305,4 +305,13 @@ sg = [{"start": 0.0, "end": 2.0, "text": "잠깐, 평생 싸우던 삼성이랑"
 got = [x["text"] for x in sv.subtitle_chunks_for_timeline(sg, [(0, 2.0, 0, 2000000), (5.0, 7.5, 2000000, 4500000)], 10, "", {})]
 assert got[0] == "잠깐!" and got[-2:] == ["바로~~", "씨메스로보틱스야!"], got
 assert not sv._is_name_call([{"word": "바로"}, {"word": "그다음이야"}, {"word": "근데"}])
+# 클립 끝: 길게 끄는 끝소리는 소리가 줄 때 자르고, 작아졌다 다시 나는 끝말은 살린다
+n = 48000; t_ = np.arange(n) / 16000; car = np.sin(np.arange(n) * .3)
+env = np.where(t_ < 1.0, .3, .3 * 10 ** (-(t_ - 1.0) * 100 / 20))            # 1.0초부터 1초에 100dB 씩 줄어듦
+A = (env * car).astype(np.float32)
+r = sv.extend_clip_tails([(0.2, 1.35, 0, 0)], [(0.2, 1.35, 0, 0)], A, 3.0)
+assert 1.1 <= r[0][1] <= 1.3, r
+A = np.where((t_ > 1.45) & (t_ < 1.6), .06, np.where(t_ < 1.3, .3, .01)) * car        # 작은 끝말
+r = sv.extend_clip_tails([(0.2, 1.35, 0, 0)], [(0.2, 1.35, 0, 0)], A.astype(np.float32), 3.0)
+assert r[0][1] >= 1.6, r
 print("NG 테이크 테스트 통과")
