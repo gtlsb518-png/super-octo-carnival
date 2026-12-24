@@ -326,4 +326,19 @@ assert sv.settle_subtitle_bounds(ch, [(0.0, 1.31, 0, 1310000)], None) == 0
 # 쉬지 않고 다음 말을 이어 한 클립: 끝말이 잘리지 않게 소리가 꺼진 데까지
 r = sv.snap_inner_cuts([(0.2, 1.0, 0, 0)], [(0.2, 2.8, 0, 0)], A.astype(np.float32))
 assert 1.17 <= r[0][1] <= 1.26, r
+# 완성 클립 끝말 검사: 소리 한가운데서 잘렸으면 말끝(1.6)까지, 다음 말(1.9~)은 안 딸려 오게 / 뒤가 조용하면 듣지도 않음
+A = (np.where((t_ < 1.6) | ((t_ > 1.75) & (t_ < 2.3)), .2, 1e-4) * car).astype(np.float32)
+calls = []
+def fake_tr(x, off, *a, **k):
+    e = off + len(x) / 16000 - 0.2; calls.append(e)
+    return [{"word": w, "start": st, "end": st + .2} for w, st in (("날이", .4), ("타점이고", 1.0), ("오월", 1.8)) if st + .15 <= e]
+old = sv._transcribe_array; sv._transcribe_array = fake_tr
+kr, h, log = sv.verify_tails([(0.2, 1.3, 0, 0)], [{"text": "날이 타점이고"}], A, 3.0)
+assert h == 1 and len(log) == 1 and 1.55 <= kr[0][1] <= 1.7, (kr, log)
+calls.clear()
+kr, h, log = sv.verify_tails([(0.2, 1.65, 0, 0), (1.75, 2.35, 0, 0)], [{"text": "날이 타점이고"}, {"text": "오월"}], A, 3.0)
+assert not log and not calls and kr[0][3] == kr[1][2], (kr, log)
+sv._transcribe_array = lambda *a, **k: []                               # 아무것도 못 들으면 안 늘린다
+assert not sv.verify_tails([(0.2, 1.3, 0, 0)], [{"text": "날이 타점이고"}], A, 3.0)[2]
+sv._transcribe_array = old
 print("NG 테이크 테스트 통과")

@@ -3749,6 +3749,117 @@ def extend_clip_tails(keep_ranges, all_ranges, audio, total: float):
     return out
 
 
+VERIFY_REACH = 0.7       # 끝말이 잘렸는지 볼 때 클립 뒤로 이만큼(초)까지 본다
+
+
+def _tail_ends(db, a: float, b: float, lim: float) -> list[float]:
+    """클립 끝 b 바로 뒤에 말소리가 더 있으면, 끝으로 삼을 만한 자리(소리가 꺼지는 데)들. 뒤가 조용하면 빈 목록 = 잘린 게 없다."""
+    import numpy as np
+    seg = db[int(a * 100):int(b * 100)]
+    i0, i1 = int(b * 100), min(int(min(lim, b + VERIFY_REACH) * 100), len(db) - 1)
+    if len(seg) < 20 or i1 - i0 < 6:
+        return []
+    loud = float(np.percentile(seg, 80))
+    on = db[i0:i1] > loud - 16.0
+    if int(on[:30].sum()) < 6:                              # 0.06초도 안 되면 남은 여운일 뿐
+        return []
+    # 소리 한가운데서 잘렸나: 끝난 자리보다 뒤가 다시 커지거나, 바로 뒤가 아직 큰 소리다.
+    # 점점 줄어들기만 하면 끌리는 여운이다 ('지금 확인해~' 는 손편집도 거기서 자름)
+    here = float(np.mean(db[max(i0 - 5, 0):i0]))
+    if not (float(db[i0:i0 + 30].max()) >= here + 3.0 and float(db[i0:i0 + 30].max()) > loud - 12.0
+            or float(np.mean(db[i0:i0 + 8])) > loud - 10.0):
+        return []
+    # 소리가 나다가 꺼지는 데 (0.03초 이상 꺼짐) + 한 번도 안 꺼지면 그중 제일 작아진 데
+    out, x = [], 0
+    while x < len(on):
+        if on[x]:
+            y = x
+            while y < len(on) and (on[y] or on[y:y + 3].any()):
+                y += 1
+            if y - x >= 4 and y < len(on):
+                out.append((i0 + y) / 100 + 0.03)
+            x = y
+        x += 1
+    lv = db[i0:i1]
+    for x in range(8, len(lv) - 8):                         # 붙여 말한 데서 살짝 작아지는 자리
+        if lv[x] == lv[x - 8:x + 9].min() and lv[x] < loud - 7.0 and on[x + 3:].any() and lv[x] > loud - 30.0:
+            out.append((i0 + x) / 100)
+    out = sorted(out)
+    keep = []
+    for t in out:
+        if t > b + 0.05 and (not keep or t - keep[-1] > 0.06):
+            keep.append(t)
+    return keep[:4]
+
+
+def _tail_fit(text: str, heard: list[dict]) -> tuple[float, int]:
+    """자막 끝말(8음절까지)이 들린 말의 끝에서 들리나: (모자란 정도, 그 뒤에 더 들린 음절 수)."""
+    want = "".join(_sound_syllables(w) for w in text.split())[-8:]
+    got = "".join(_sound_syllables(w["word"]) for w in heard)[-16:]
+    row = [0.0] * (len(got) + 1)
+    for ch in want:
+        cur = [row[0] + 1.0]
+        for j, y in enumerate(got, 1):
+            cur.append(min(row[j - 1] + _syl_cost(ch, y), row[j] + 1.0, cur[j - 1] + 0.9))
+        row = cur
+    j = min(range(len(row)), key=lambda j: (round(row[j], 2), -j))
+    return row[j], len(got) - j
+
+
+def verify_tails(keep_ranges, segments, audio, total: float, cancelled=lambda: False):
+    """
+    완성된 클립을 다시 들어 끝말이 다 들리는지 검사하고, 잘렸으면 말이 끝나는 데까지 늘린다 (사용자 2026-12-25: "말 끝나지도 않았는데 잘라버리는 경우").
+    클립 바로 뒤에 말소리가 더 있는 클립만 듣는다 — 뒤가 조용하면 잘린 말이 있을 수 없다.
+    반환: (클립, 들어 본 수, [(늘린 클립 끝 시각, 늘린 초, 자막 끝말)])
+    """
+    if audio is None or len(audio) < WHISPER_SR or len(segments) != len(keep_ranges):
+        return keep_ranges, 0, []
+    import numpy as np
+    from concurrent.futures import ThreadPoolExecutor
+    fr = audio[:len(audio) // 160 * 160].reshape(-1, 160)
+    db = 10 * np.log10(np.maximum(np.convolve((fr * fr).mean(axis=1), np.ones(3) / 3, "same"), 1e-10))
+    starts = sorted(k[0] for k in keep_ranges)
+
+    def hear(a, b):
+        # 뒤에 조용한 0.2초를 붙여 '여기서 끝난 소리' 로 듣게 한다 (원본 뒷소리는 안 들려준다)
+        x = np.concatenate([audio[int(a * WHISPER_SR):int(b * WHISPER_SR)], np.zeros(int(0.2 * WHISPER_SR), dtype=audio.dtype)])
+        return _transcribe_array(x, a, "", no_repeat=0)
+
+    def check(i):
+        a, b = keep_ranges[i][0], keep_ranges[i][1]
+        text = segments[i].get("text") or " ".join(w["word"] for w in segments[i].get("words") or [])
+        lim = min([x for x in starts if x > a + 0.01] + [total])
+        if cancelled() or not text.strip():
+            return None
+        ends = _tail_ends(db, a, b, lim)
+        if not ends:
+            return None
+        s = max(a, b - 4.0)
+        # 받아쓰기는 잘린 끝말을 알아서 채워 적기도 해서('타점이' → '타점이고') 들린 글자만으로는 잘린 걸 모른다.
+        # 소리가 이어지는 건 위에서 확인했으니, 다음 말이 딸려 오지 않는 데까지 가장 길게 늘린다.
+        miss, _x = _tail_fit(text, hear(s, b))
+        seg = db[int(a * 100):int(b * 100)]
+        if miss <= 0.5 and float(np.mean(seg[-4:])) < float(np.percentile(seg, 80)) - 10.0:
+            return 0.0                                      # 소리가 꺼진 데서 끝났고 끝말도 다 들린다
+        for e in ends[::-1]:
+            ws = hear(s, e)
+            m, over = _tail_fit(text, ws)
+            if ws and over == 0 and m <= min(miss + 0.3, 3.0):
+                return e - b
+        return 0.0
+
+    with ThreadPoolExecutor(max_workers=max(1, ASR_WORKERS)) as pool:
+        got = list(pool.map(check, range(len(keep_ranges))))
+    out, cur, log = [], 0, []
+    for (a, b, *_x), g, sg in zip(keep_ranges, got, segments):
+        if g:
+            nb = snap_to_frame(b + g)
+            log.append((nb, nb - b, (sg.get("text") or "")[-10:])); b = nb
+        d = sec_to_us(b) - sec_to_us(a)
+        out.append((a, b, cur, cur + d)); cur += d
+    return out, sum(g is not None for g in got), log
+
+
 def _left_out_speech(words, ranges, units) -> list[tuple[float, float, str]]:
     """대본 어디와도 안 비슷해서 뺀 긴 말(2초·10음절 이상) — 대본에 없이 새로 말한 문장일 수 있어 화면에 알려 준다."""
     script = "".join(w["syl"] for u in units for w in u["words"])
@@ -7629,6 +7740,18 @@ async def process_video(
                 _plus = sum(k[1] - k[0] for k in keep_ranges) - _before
                 if _plus > 0.05:
                     yield f"data: {json.dumps({'step': 'asr', 'msg': f'말끝 여유: 끝소리가 잘리지 않게 모두 {_plus:.1f}초 늘림'})}\n\n"
+                # ── 완성된 클립 다시 듣고 끝말이 잘렸는지 검사 (대본으로 고른 때만 — 끝말을 알아야 검사할 수 있다) ──
+                if script_text and script_takes and locals().get("_take_stats", {}).get("applied") and _aud is not None \
+                        and not _cancel_event.is_set():
+                    yield f"data: {json.dumps({'step': 'asr', 'msg': '완성된 클립 끝말 검사 중...'})}\n\n"
+                    try:
+                        keep_ranges, _heard_n, _fixed = await asyncio.get_event_loop().run_in_executor(
+                            None, lambda k=keep_ranges, g=raw_subs, x=_aud: verify_tails(k, g, x, duration, _cancel_event.is_set))
+                        _m = f"끝말 검사: 클립 {len(keep_ranges)}개 중 뒤에 소리가 이어진 {_heard_n}개를 다시 들음 → "
+                        _m += f"잘린 끝말 {len(_fixed)}곳 되살림: " + " / ".join(f"…{_t} (+{_p:.1f}초)" for _e, _p, _t in _fixed[:6]) if _fixed else "잘린 곳 없음"
+                    except Exception as _err:
+                        _m = f"⚠ 끝말 검사를 못 해서 건너뜀 ({_err})"
+                    yield f"data: {json.dumps({'step': 'asr', 'msg': _m})}\n\n"
                 _stats: dict = {}
                 _takes_applied = bool(locals().get("_take_stats", {}).get("applied")) and bool(script_text)
                 _eff_script = "" if _takes_applied else script_text
@@ -8497,7 +8620,7 @@ if __name__ == "__main__":
         threading.Thread(target=_open, daemon=True).start()
 
         print("=" * 52)
-        print("  CapCut Agent 실행 중 (2026-12-25 · 자막 위치·말끝 잘림 고친 판)")
+        print("  CapCut Agent 실행 중 (2026-12-25 · 완성 클립 끝말 검사 판)")
         print(f"  브라우저에서 접속: {url}")
         print("  종료: 이 창에서 Ctrl+C")
         print("=" * 52, flush=True)
