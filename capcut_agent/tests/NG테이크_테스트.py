@@ -237,4 +237,37 @@ txt = " ".join(x["text"] for x in ns)
 assert "열려 있어" in txt and not any(2.9 < a < 11 for a, *_ in nk) and not st["short"], (nk, txt)
 k, s = make([(0.0, W("컵 천장인 10월 고점만 뚫어주면")), (3.0, W("5월 고점까지 60% 넘게")), (16.0, W("이 히든 종목의 이름부터 알려줄게"))])
 assert len(sv.pick_sentence_takes(k, s, LONG)[2]["short"]) == 1        # 끝까지 말한 게 없으면 알려 준다
+# ── C4645 (편집 전·후 비교) ──
+g = sv.glue_number_bits([{"word": "48", "start": 0, "end": .3}, {"word": ",000원을", "start": .3, "end": .8},
+                         {"word": "60", "start": 1, "end": 1.2}, {"word": "%", "start": 1.2, "end": 1.4}, {"word": "넘게", "start": 1.4, "end": 1.7}])
+assert [w["word"] for w in g] == ["48,000원을", "60%", "넘게"] and g[0]["end"] == .8, g
+# 비슷한 길이라도 소리가 전혀 다르면, 끝맺음을 짧게 바꿨으면 → 말한 대로 자막
+nk, ns, st = pick("무료 공부방에서 콕 집어서 알려주고 있어.", [(0.0, W("무료 공부방에서 싹 다 그냥 떠먹여주고 있어"))])
+assert "떠먹여주고" in ns[0]["text"] and "집어서" not in ns[0]["text"], ns
+nk, ns, st = pick("연기금은 사흘 연속으로 담고 있는 거지!", [(0.0, W("연기금은 사흘 연속으로 담고 있어"))])
+assert ns[0]["text"].endswith("담고 있어"), ns
+nk, ns, st = pick("연기금은 사흘 연속으로 담고 있는 거지!", [(0.0, W("연기금은 사흘 연속으로 담고 있는 거지"))])
+assert "있는 거지" in ns[0]["text"], ns
+# 느린 클립: 안에서 소리가 꺼지는 데서 나누고, 앞 엔지로 안 갈렸으면 원래대로
+import numpy as np
+A = np.full(16000 * 3, .1, dtype=np.float32) * np.sign(np.sin(np.arange(48000) * .3)).astype(np.float32)
+A[int(16000 * .9):int(16000 * .98)] = 0
+k, s = make([(0.0, W("운전자가 없는 차는", 1.0))])
+kr, sg, n = sv.split_slow_clips(k, s, [(0.0, 3.0, None)], A)
+assert n == 1 and len(kr) == 2 and abs(kr[1][0] - .94) < .03, kr
+heard = lambda g: W2
+W2 = [{"word": "다시", "start": 0.1, "end": .5}]
+kr2, sg2 = sv.rejoin_splits(kr, sg, heard)
+assert len(kr2) == 1 and kr2[0][1] == 3.0 and sg2[0]["text"] == "운전자가 없는 차는", (kr2, sg2)
+sg[1]["ng_head"] = True                                               # 뒤 조각만 표시 = 다음 문장 것 → 붙이고 다시 듣는다
+kr2, sg2 = sv.rejoin_splits(kr, sg, heard)
+assert len(kr2) == 1 and sg2[0]["heard"][0]["word"] == "다시"
+sg[1].pop("ng_head"); sg[0]["ng_head"] = True                         # 앞이 엔지, 뒤가 오케이 → 나눈 채로
+assert len(sv.rejoin_splits(kr, sg, heard)[0]) == 2
+# 작게 말한 끝말 '콜?' — 고른 클립 바로 뒤 무음 속에서 찾는다
+old = sv._transcribe_array
+sv._transcribe_array = lambda a, t, *x, **y: [{"word": "챙겨가자", "start": .2, "end": 1.0}, {"word": "콜?", "start": 1.1, "end": 1.3}]
+t = sv.find_lost_tails([(0.0, 1.0, 0, 0)], [(1.0, [{"syl": "콜", "word": "콜?"}])], A, 3.0)
+assert len(t) == 1 and t[0][2] == "콜?" and t[0][0] >= 1.0, t
+sv._transcribe_array = old
 print("NG 테이크 테스트 통과")

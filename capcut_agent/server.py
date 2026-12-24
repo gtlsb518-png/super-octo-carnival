@@ -1264,7 +1264,19 @@ def _transcribe_array(audio, time_offset: float = 0.0, initial_prompt: str = "",
             if wt:
                 words.append({"start": time_offset + w.start,
                               "end": time_offset + w.end, "word": wt})
-    return words
+    return glue_number_bits(words)
+
+
+def glue_number_bits(words: list[dict]) -> list[dict]:
+    """쪼개져 적힌 숫자를 붙인다 ('48' ',000원을' → '48,000원을', '60' '%' → '60%').
+    안 붙이면 소리가 '영영영원을' 이 되어 대본과 안 맞는다 (C4645: 그래서 앞 엔지 '10월 고점 48,000원을' 이 남았다)."""
+    out: list[dict] = []
+    for w in words:
+        if out and re.match(r"[,.]\d|%", w["word"]) and re.search(r"\d$", out[-1]["word"]) and w["start"] - out[-1]["end"] < 0.3:
+            out[-1] = {**out[-1], "word": out[-1]["word"] + w["word"], "end": w["end"]}
+        else:
+            out.append(w)
+    return out
 
 
 def keep_words_in_clip(raw: list[dict], ks: float, ke: float,
@@ -2349,12 +2361,15 @@ _DP_CONJUNCTIONS = {"그리고", "그래서", "하지만", "그런데", "그러�
                     "한편", "즉", "따라서", "그러면", "특히", "결국", "근데"}
 
 
-# 끊는 자리 비용값 — 손편집본 7개(끊은 자리 460여 곳)에 맞춤 (2026-12-23, scratchpad/c4633/tune.py)
-_BRK = {"zero": 14.0, "adn": 4.0, "none": 2.2, "part": 1.0, "adn2": 0.0,
-        "short0": 2.0, "short1": 1.0, "gen": 2.0, "adv": 3.0, "light": 4.0, "slack": 0.0,
-        "over": 0.28, "under": 0.5, "piece": 0.15, "subj": 0.6}
+# 끊는 자리 비용값 — 손편집본 8개에 맞춤 (2026-12-24, scratchpad/c4633/tune.py)
+_BRK = {"zero": 20.0, "adn": 4.0, "none": 2.2, "part": 1.0, "adn2": 0.0,
+        "short0": 2.0, "short1": 0.7, "gen": 2.0, "adv": 3.0, "light": 4.0, "slack": 0.0,
+        "over": 0.28, "under": 0.5, "piece": 1.0, "subj": 0.6, "vadn": 1.0, "obj": 1.2}
 # 뒤 서술어에 붙는 짧은 부사 — 뒤에서 끊으면 '콕 / 집어서', '가만 / 안 두겠다고' 처럼 갈라진다
 _TIGHT_ADVERBS = {"콕", "딱", "싹", "꼭", "잘", "못", "안", "더", "덜", "다", "가만", "꽉", "쭉", "확", "쏙", "톡톡", "바로", "직접", "다시", "크게"}
+
+# 한 글자 꾸미는 말 — 앞말과 한 덩어리 ('구글 웨이모한테 갈 / 무인 택시')
+_SHORT_ADNOMINAL = {"갈", "줄", "할", "볼", "쓸", "올", "살", "탈", "될", "간", "온", "준", "산", "된"}
 
 
 def _dp_break_cost(words: list[dict], j: int, group_len: int) -> float:
@@ -2403,6 +2418,18 @@ def _dp_break_cost(words: list[dict], j: int, group_len: int) -> float:
         if score <= 10 and (re.fullmatch(r"\d{1,2}월", core) or
                             (j >= 2 and words[j - 2]["word"] == "진짜")):
             cost += 12.0                 # '10월 / 고점만', '진짜 돈 / 냄새 나는'
+        nx = nxt.strip(",.?!")
+        if re.search(r"(수|몇|[십백천만])$", core) and re.match(r"(대|명|개|번|곳|배|채|건|척|마리)(나|를|가|의|씩|도|이|로|만|은|는|이나)?$", nx) \
+                and re.match(r"(수|몇|\d|[일이삼사오육칠팔구십])", core):
+            cost += 12.0                 # '수만 / 대나' (C4645)
+        if re.search(r"\d(%|퍼센트|배|만?원)$", core) and re.match(r"(넘게|이상|이하|가까이|정도|미만)", nx) \
+                or re.search(r"(하루|이틀|사흘|나흘|며칠|\d(일|주|달|년))$", core) and re.match(r"(연속|동안|내내|만에|치[를가은는]?$)", nx):
+            cost += 12.0                 # '50% / 넘게', '사흘 / 연속으로' (C4645)
+        if (nx in _SHORT_ADNOMINAL or len(nx) == 2 and _is_adnominal_word(nx)) and not last.endswith((",", ".", "?", "!")):
+            cost += _BRK["vadn"]         # '웨이모한테 / 갈 무인 택시', '돈 냄새 / 나는 포인트' — 짧은 꾸미는 말은 앞말에 붙는다
+        if len(core) > 1 and (core.endswith(("을", "를")) and len(nx) <= 5 or
+                              core.endswith("에") and len(nx) <= 3 and re.search(r"(서|고|면|아|어)$", nx)):
+            cost += _BRK["obj"]          # '안전벨트를 / 확인하고'
         if re.search(r"(이|가|은|는|에서는|에서|랑|한테)$", core) and score >= 30:
             cost -= _BRK["subj"]         # 주어·자리말 뒤
     if group_len < 7 and score < 80 and not final_like:
@@ -2445,8 +2472,9 @@ def _dp_chunk_unit(words: list[dict], max_chars: int, tolerance: int) -> list[li
             prev_strong = i > 0 and (
                 words[i - 1]["word"][-1:] in ",.?!…" or
                 _is_verb_final_eo(words[i - 1]["word"].rstrip(",.?!")))
+            alone = j == i + 1 and words[i]["word"].rstrip(",.?!") in ("잠깐", "잠깐만", "자", "콜")      # 혼자 띄우는 말
             if length <= 3 and n > 1 and not prev_strong:
-                cost += 5.0
+                cost += 0.4 if alone else 5.0
             elif length <= 5 and n > 1 and not prev_strong:
                 cost += 0.4
             if j < n:
@@ -2876,6 +2904,111 @@ def with_quiet(keep_ranges, quiet) -> list[tuple[float, float, int, int]]:
     return out
 
 
+def split_slow_clips(keep_ranges, segments, spans, audio):
+    """
+    고른 구절인데 말한 시간에 비해 글자가 적은 클립을, 안에서 소리가 푹 꺼지는 데(0.04초 이상)서 나눈다.
+    쉬지 않고 바로 다시 말하면 무음 컷(0.2초)이 못 나눠서 앞 엔지가 붙어 남는다 (C4645: '운전자가 | 운전자가 없는 차는').
+    나누기만 하고 버리지는 않는다 — 버릴지는 relisten_heads 가 다시 듣고 정한다.
+    반환: (새 클립, 새 받아쓰기, 나눈 수)
+    """
+    import numpy as np
+    slow = set()
+    for t0, t1, _u in spans:
+        for i, k in enumerate(keep_ranges):
+            if k[1] > t0 + 0.02 and k[0] < t1 - 0.02 and k[1] - k[0] >= 1.4:
+                n = sum(len(_sound_syllables(w["word"])) for w in (segments[i].get("heard") or segments[i].get("words") or []))
+                if n < 5.4 * (k[1] - k[0]):
+                    slow.add(i)
+    rs, ss, made = [], [], 0
+    for i, (k, sg) in enumerate(zip(keep_ranges, segments)):
+        cuts = []
+        if i in slow:
+            step = int(0.02 * WHISPER_SR)
+            x = audio[int(k[0] * WHISPER_SR):int(k[1] * WHISPER_SR)]
+            fr = x[:len(x) // step * step].reshape(-1, step)
+            db = 10 * np.log10(np.maximum((fr * fr).mean(axis=1), 1e-10))
+            low = db < float(np.percentile(db, 75)) - 18.0
+            j = 0
+            while j < len(low):
+                e = j
+                while e < len(low) and low[e]:
+                    e += 1
+                if e - j >= 2 and j * 0.02 >= 0.3 and (len(low) - e) * 0.02 >= 0.5 and (not cuts or (j + e) * 0.01 + k[0] - cuts[-1] >= 0.3):
+                    cuts.append(k[0] + (j + e) * 0.01)
+                j = max(e, j + 1)
+        edges = [k[0]] + cuts[:4] + [k[1]]
+        made += len(edges) - 2
+        for a, b in zip(edges, edges[1:]):
+            part = dict(sg, start=a, end=b, **({"split_of": i} if cuts else {}))
+            for key in ("words", "heard"):
+                if sg.get(key) is not None:
+                    part[key] = [w for w in sg[key] if a <= (w["start"] + w["end"]) / 2 < b or (b == k[1] and (w["start"] + w["end"]) / 2 >= b)
+                                 or (a == k[0] and (w["start"] + w["end"]) / 2 < a)]
+            part["text"] = " ".join(w["word"] for w in part.get("words") or [])
+            rs.append((a, b)); ss.append(part)
+    return with_quiet(rs, []) if made else keep_ranges, ss if made else segments, made
+
+
+def rejoin_splits(keep_ranges, segments, listen):
+    """
+    split_slow_clips 가 나눴는데 '앞쪽 엔지 | 뒤쪽 오케이' 로 갈리지 않은 클립은 원래대로 붙인다.
+    (C4623: '바로 DL이앤씨야' 가 갈라진 채로, 뒤 조각이 다음 문장의 앞 엔지로 표시돼 끝이 잘림) — 표시가 있던 것은 통째로 다시 듣는다.
+    """
+    parts: dict[int, list[int]] = {}
+    for i, sg in enumerate(segments):
+        if "split_of" in sg:
+            parts.setdefault(sg["split_of"], []).append(i)
+    rs, ss = [], []
+    whole = {}
+    for g in parts.values():
+        ng = [bool(segments[i].get("ng_head")) for i in g]
+        if not any(x and not y for x, y in zip(ng, ng[1:])):
+            whole[g[0]] = (g, any(ng))
+    skip = {i for g, _x in whole.values() for i in g[1:]}
+    for i, (k, sg) in enumerate(zip(keep_ranges, segments)):
+        if i in skip:
+            continue
+        if i not in whole:
+            rs.append((k[0], k[1])); ss.append(sg)
+            continue
+        g, marked = whole[i]
+        ke = keep_ranges[g[-1]][1]
+        one = dict(sg, end=ke)
+        for key in ("words", "heard"):
+            if any(segments[x].get(key) is not None for x in g):
+                one[key] = [w for x in g for w in segments[x].get(key) or []]
+        if marked:
+            one["heard"] = [{**w, "start": min(max(w["start"], k[0]), ke), "end": min(max(w["end"], k[0]), ke)} for w in listen(g)]
+        one["text"] = " ".join(w["word"] for w in one.get("words") or [])
+        rs.append((k[0], ke)); ss.append(one)
+    return with_quiet(rs, []), ss
+
+
+def find_lost_tails(keep_ranges, lost, audio, total: float) -> list[tuple[float, float, str]]:
+    """
+    구절의 마지막 낱말을 못 찾았으면, 고른 클립 바로 뒤 무음 속(1.2초까지)을 다시 들어 그 낱말을 찾는다.
+    (C4645: '챙겨가자, | 콜?' 의 '콜?' 을 0.2초쯤 작게 말해 무음 컷이 버림)
+    lost: [(구절 끝 시각, 못 찾은 끝 낱말들)] → [(시작, 끝, 낱말)]
+    """
+    out = []
+    for t1, tail in lost:
+        i = max((i for i, k in enumerate(keep_ranges) if k[0] <= t1 + 0.02), default=None)
+        if i is None:
+            continue
+        ke = keep_ranges[i][1]
+        lim = min(keep_ranges[i + 1][0] - 0.02 if i + 1 < len(keep_ranges) else total, ke + 1.2)
+        if lim - ke < 0.2:
+            continue
+        a = max(keep_ranges[i][0], ke - 1.6)
+        for w in _transcribe_array(audio[int(a * WHISPER_SR):int(lim * WHISPER_SR)], a, "", no_repeat=0):
+            s = _sound_syllables(w["word"])
+            hit = next((x for x in tail if x["syl"] and len(x["syl"]) == len(s) and
+                        sum(_syl_cost(p, q) for p, q in zip(x["syl"], s)) <= 0.3 * len(s)), None)
+            if hit and w["end"] > ke + 0.1:
+                out.append((max(w["start"], ke), min(w["end"] + 0.05, lim), w["word"]))
+    return out
+
+
 def relisten_heads(keep_ranges, segments, spans, listen, cancelled=lambda: False) -> int:
     """
     고른 구절마다 맨 앞 클립을 하나씩 빼고 다시 들어 본다. 그래도 구절이 처음부터 끝까지 다 들리면 그 앞 클립은 엔지다
@@ -2913,7 +3046,7 @@ def relisten_heads(keep_ranges, segments, spans, listen, cancelled=lambda: False
             m, n = miss(u, ws)
             sec = sum(keep_ranges[i][1] - keep_ranges[i][0] for i in g[k:])
             # 첫머리가 그대로 들려야 한다 ('33,000원 | 천장만 뚫어주면' 에서 앞 숫자를 엔지로 보지 않게)
-            if m > base + 0.7 or miss(head, ws)[0] > 0.35 * sum(len(w["syl"]) for w in head["words"]) or n > 10.5 * sec + 2:         # 말이 모자라거나, 그 시간에 할 수 없는 양이면(지어낸 말) 그만
+            if m > base + 1.1 or miss(head, ws)[0] > 0.35 * sum(len(w["syl"]) for w in head["words"]) or n > 10.5 * sec + 2:         # 말이 모자라거나, 그 시간에 할 수 없는 양이면(지어낸 말) 그만
                 break
             cut, best = k, ws
         if not cut:
@@ -2931,6 +3064,8 @@ def relisten_heads(keep_ranges, segments, spans, listen, cancelled=lambda: False
         if not cut and richer is None:
             continue
         found += 1
+        for i in g[:cut]:
+            segments[i]["ng_head"] = True
         for part, ws in ((g[:cut], listen(g[:cut])), (g[cut:], best)) if cut else ((g[richer[0]:], richer[1]),):
             for i in part:
                 segments[i]["heard"] = []
@@ -2943,6 +3078,25 @@ def relisten_heads(keep_ranges, segments, spans, listen, cancelled=lambda: False
                 segments[i]["words"] = [{k2: v for k2, v in w.items()} for w in segments[i]["heard"]]
                 segments[i]["text"] = " ".join(w["word"] for w in segments[i]["words"])
     return found
+
+
+def recheck_takes(keep_ranges, segments, info, audio, total: float, cancelled=lambda: False):
+    """
+    고른 구절들을 다시 들어 본다: 느린 클립 나누기 → 앞 엔지 찾기 → 못 찾은 끝말 찾기.
+    반환: (클립, 받아쓰기, 새로 찾은 끝말 조각, 앞 엔지 수, 끝말 수) — 이걸로 pick_sentence_takes 를 한 번 더 돌린다.
+    """
+    kr, sg, _made = split_slow_clips(keep_ranges, segments, info["spans"], audio)
+    heads = relisten_heads(kr, sg, info["spans"], lambda g: hear_clips(audio, kr, g), cancelled)
+    if _made:
+        kr0 = kr
+        kr, sg = rejoin_splits(kr, sg, lambda g: hear_clips(audio, kr0, g))
+    tails = [] if cancelled() else find_lost_tails(kr, info.get("lost_tail") or [], audio, total)
+    for a, b, word in tails:
+        i = sum(1 for k in kr if k[0] < a)
+        kr = with_quiet(kr, [(a, b)])
+        w = {"word": word, "start": a, "end": b}
+        sg = sg[:i] + [{"start": a, "end": b, "text": word, "words": [w], "heard": [dict(w)]}] + sg[i:]
+    return kr, sg, [(a, b) for a, b, _w in tails], heads, len(tails)
 
 
 def _is_count_head(ws: list[dict]) -> bool:
@@ -3317,6 +3471,16 @@ def pick_sentence_takes(keep_ranges, segments, script_text, quiet=(), _units=Non
     used = {i for i, (ks, ke, _s, _e) in enumerate(keep_ranges) if any(a < ke and b > ks for a, b, _x, _y in ranges)}
     missing = [" ".join(w["word"] for w in units[k]["words"])
                for k in range(len(units)) if k not in {u for u, _c in path}]
+    info["lost_tail"] = []
+    for ui, c in path:
+        got_w = {w["_w"] for w in c["out"]}
+        miss_w = []
+        for k in range(len(units[ui]["words"]) - 1, -1, -1):
+            if k in got_w or units[ui]["words"][k]["opt"]:
+                break
+            miss_w.insert(0, units[ui]["words"][k])
+        if 0 < sum(len(w["syl"]) for w in miss_w) <= 6:
+            info["lost_tail"].append((words[c["b"]]["end"], miss_w))
     info["spans"] = [(words[c["a"]]["start"], words[c["b"]]["end"], units[ui]) for ui, c in path]
     # 그래도 앞뒤를 덜 말한 것뿐인 구절 → 화면에 알려 준다
     info["short"] = [(words[c["a"]]["start"], words[c["b"]]["end"], " ".join(w["word"] for w in units[ui]["words"]))
@@ -3428,6 +3592,9 @@ def _owner_word(p, first, last, c):
     return next(w for w in range(c["a"], c["b"] + 1) if first[w] <= p <= last[w])
 
 
+SHORT_ENDS = {"있어", "있지", "있다", "없어", "없지", "했어", "했지", "됐어", "됐지", "같아", "거야", "거지", "이야"}
+
+
 def _say_as_heard(u, out, used, words, c, T, first, last, redo, pair, S, syl):
     """
     대본과 다르게 말한 부분은 말한 대로 자막에 쓴다 (C4624 손편집: 대본 '진짜 돈 냄새 나는' → 말한 대로 '돈 냄새가 진동하는').
@@ -3460,12 +3627,30 @@ def _say_as_heard(u, out, used, words, c, T, first, last, redo, pair, S, syl):
         said = [w for w in range(max(own[x["_w"]]) + 1, min(own[y["_w"]]))
                 if redo.get(w, 1 << 30) > c["b"] and not words[w].get("weak")]
         ns, nh = sum(len(u["words"][k]["syl"]) for k in mid), sum(last[w] - first[w] + 1 for w in said)
-        if not said or not mid or nh < ns + 2 or nh > ns + 6:      # 짧게 들린 건 잘못 들은 것일 때가 많아 대본대로
+        if not said or not mid:
             continue
+        if not ns + 2 <= nh <= ns + 6:                  # 짧게 들린 건 잘못 들은 것일 때가 많아 대본대로
+            # 길이는 비슷해도 소리가 거의 다 다르면 다르게 말한 것 (C4645 '콕 집어서 알려주고' → '싹 다 그냥 떠먹여주고')
+            ok = sum(hit[k] * len(u["words"][k]["syl"]) for k in mid)
+            if ns < 6 or nh < 6 or nh < 0.7 * ns or nh > ns + 6 or ok > 0.3 * ns:
+                continue
         out = [o for o in out if o["_w"] not in mid]
         out += [{"word": words[w]["word"], "start": words[w]["start"], "end": words[w]["end"], "_w": mid[min(k, len(mid) - 1)]}
                 for k, w in enumerate(said)]
         for w in said:
+            used.update(range(first[w] - T[0], last[w] - T[0] + 1))
+    # 끝맺음을 짧게 바꿔 말함 (C4645 대본 '담고 있는 거지' → '담고 있어')
+    if strong and own[strong[-1]["_w"]]:
+        x = strong[-1]
+        mid = list(range(x["_w"] + 1, len(u["words"])))
+        said = [w for w in range(max(own[x["_w"]]) + 1, c["b"] + 1) if not words[w].get("weak")]
+        ns, nh = sum(len(u["words"][k]["syl"]) for k in mid), sum(last[w] - first[w] + 1 for w in said)
+        if len(mid) >= 2 and len(said) == 1 and 2 <= nh <= ns - 2 and ns <= 6 and not any(u["words"][k]["opt"] for k in mid) \
+                and re.sub(r"[^가-힣]", "", words[said[0]]["word"]) in SHORT_ENDS \
+                and words[said[0]]["start"] - words[said[0] - 1]["end"] < 0.3:
+            w = said[0]
+            out = [o for o in out if o["_w"] not in mid] + [{"word": words[w]["word"], "start": words[w]["start"],
+                                                             "end": words[w]["end"], "_w": mid[0]}]
             used.update(range(first[w] - T[0], last[w] - T[0] + 1))
     out.sort(key=lambda o: (o["start"], o["_w"]))
     return out, used
@@ -3659,7 +3844,7 @@ def select_script_takes(keep_ranges, segments, script_text, head_trim=0.0, tail_
     """
     if last_complete:
         got = pick_sentence_takes(keep_ranges, segments, marked_script or script_text)
-        got[2].pop("spans", None)
+        got[2].pop("spans", None); got[2].pop("lost_tail", None)
         if got[2].get("applied"):
             return got
     # 대본의 (삐) 같은 괄호 지시문은 말할 내용이 아니라 빼고 맞춘다 (C4595: '삐' 클립이 남았음)
@@ -7082,17 +7267,20 @@ async def process_video(
                             _nh = 0
                             if _au is not None:
                                 async with _asr_lock:
-                                    _nh = await _loop.run_in_executor(
-                                        None, relisten_heads, keep_ranges, raw_subs, _got[2]["spans"],
-                                        lambda g, _k=keep_ranges: hear_clips(_au, _k, g), _cancel_event.is_set)
+                                    keep_ranges, raw_subs, _q2, _nh, _nt = await _loop.run_in_executor(
+                                        None, recheck_takes, keep_ranges, raw_subs, _got[2], _au, duration, _cancel_event.is_set)
+                                _quiet = list(_quiet) + _q2
                             _au = None
-                            if _nh:
-                                yield f"data: {json.dumps({'step': 'asr', 'msg': f'문장 앞에 붙은 엔지 {_nh}곳 찾음'})}\n\n"
+                            if _nt:
+                                yield f"data: {json.dumps({'step': 'asr', 'msg': f'짧게 말한 끝말 {_nt}곳 찾음'})}\n\n"
+                            if _nh or _nt:
+                                if _nh:
+                                    yield f"data: {json.dumps({'step': 'asr', 'msg': f'문장 앞에 붙은 엔지 {_nh}곳 찾음'})}\n\n"
                                 _got = await _loop.run_in_executor(
                                     None, pick_sentence_takes, keep_ranges, raw_subs, marked_script, _quiet)
                         except Exception as _ex:
                             print("앞 엔지 다시 듣기 실패:", _ex)
-                    _got[2].pop("spans", None)
+                    _got[2].pop("spans", None); _got[2].pop("lost_tail", None)
                     if _got[2].get("applied"):
                         keep_ranges, raw_subs, _take_stats = _got
                         _used_q = [q for q in _quiet if any(k[0] < q[1] - 0.05 and k[1] > q[0] + 0.05 for k in keep_ranges)]
@@ -8032,7 +8220,7 @@ if __name__ == "__main__":
         threading.Thread(target=_open, daemon=True).start()
 
         print("=" * 52)
-        print("  CapCut Agent 실행 중 (2026-12-23 · 덜 말한 문장·자막 나누기 판)")
+        print("  CapCut Agent 실행 중 (2026-12-24 · 바로 다시 말한 엔지·작은 끝말·말한 대로 자막 판)")
         print(f"  브라우저에서 접속: {url}")
         print("  종료: 이 창에서 Ctrl+C")
         print("=" * 52, flush=True)
