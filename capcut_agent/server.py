@@ -3621,7 +3621,7 @@ def voice_end(db, a: float, b: float, lim: float) -> float:
     if len(seg) < 10:
         return b + TAIL_MIN
     loud = float(np.percentile(seg, 80))
-    low = max(loud - 14.0 - 0.8 * max(0.0, -20.0 - loud), -46.0)
+    low = max(loud - 14.0 - 1.2 * max(0.0, -21.0 - loud), -48.0)
     i0, i1 = max(int(b * 100) - 35, int(a * 100) + 10), min(int(min(lim, b + 0.35) * 100), len(db) - 1)
     ib = min(int(b * 100), i1)
     k = next((x for x in range(ib, i0, -1) if db[x] >= low), i0)
@@ -3679,7 +3679,7 @@ def snap_inner_cuts(keep_ranges, all_ranges, audio):
     db = 10 * np.log10(np.maximum(pw, 1e-10))
     out, cur = [], 0
     for a, b, *_x in keep_ranges:
-        def dip(t, lo, hi):
+        def dip(t, lo, hi, pull=0.5):
             """t 근처 [lo, hi] 에서 제일 깊게 꺼진 구간 (시작, 끝) 초. 없으면 None."""
             home = next((k for k in all_ranges if k[0] - 0.01 <= t <= k[1] + 0.01), None)
             if home is None or t - home[0] <= 0.05 or home[1] - t <= 0.05:
@@ -3688,9 +3688,12 @@ def snap_inner_cuts(keep_ranges, all_ranges, audio):
             if i1 - i0 < 5:
                 return None
             loud = float(np.percentile(db[int(home[0] * 100):int(home[1] * 100) + 1], 80))
-            k = i0 + int(np.argmin(db[i0:i1]))
+            # 받아쓰기 시각은 0.2초쯤 이르다 → 그 근처를 우선으로 보고 소리가 꺼진 데를 찾는다 (낱말 속 받침에서 꺼진 데를 잘못 고르지 않게)
+            k = i0 + int(np.argmin(db[i0:i1] + pull * np.abs(np.arange(i0, i1) - (t + 0.2) * 100)))
             if db[k] > loud - 14.0:
-                return None
+                if db[k] > float(np.median(db[i0:i1])) - 3.0:
+                    return None                          # 작아지는 데가 아예 없음
+                return (k / 100, k / 100)                # 깊게 안 꺼지면(붙여 말함) 제일 작아진 데
             top = max(db[k] + 6.0, loud - 20.0)
             x = y = k
             while x > i0 and db[x - 1] <= top:
@@ -3703,14 +3706,14 @@ def snap_inner_cuts(keep_ranges, all_ranges, audio):
         nxt = next((k[0] for k in sorted(all_ranges) if home and k[0] > home[1] + 0.1), None)
         if home and home[1] - a <= 0.15 and nxt is not None and nxt < b - 0.3:
             a = snap_to_frame(nxt)           # 앞 엔지 꼬리 한 토막 뒤 바로 쉼 → 쉰 뒤부터 (C4623 '바로 | 바로 두산에너빌리티')
-        elif d:
+        elif d and d[1] > d[0]:
             a = snap_to_frame(max(d[1] - 0.02, d[0]))
         elif home and a - home[0] <= 0.15:
             a = snap_to_frame(home[0])       # 쉼 바로 뒤 첫소리를 자른 것 (C4623 '[디]엘이앤씨')
         a = _short_first_sound(a, b, all_ranges, db)
-        d = dip(b, max(b - 0.12, a + 0.3), b + 0.35)
-        if d:
-            b = snap_to_frame(min(d[0] + 0.04, d[1]))
+        d = dip(b, max(b - 0.05, a + 0.3), b + 0.45)
+        if d:                                # 쉬지 않고 다음 말을 이어 한 클립: 끝말이 잘리지 않게 (C4646 '타점이고'·'노려볼 수 있어')
+            b = snap_to_frame(min(d[0] + 0.04, d[1]) if d[1] > d[0] else d[0])
         if out and a < out[-1][1]:
             a = out[-1][1]
         n = sec_to_us(b) - sec_to_us(a)
@@ -4630,6 +4633,50 @@ def subtitle_chunks_for_timeline(segments: list[dict],
     # 자막은 영상 클립 경계를 지킨다(클립 2개면 자막도 2개로 끊는다).
     # 자막 후처리(중복 합치기·끝음절 흡수)는 넣지 않는다 — 인식 결과 그대로.
     return out
+
+
+# 끝을 길게 끄는 말 — 받아쓰기는 다음 말 시작을 0.3초쯤 이르게 적는다
+_DRAWN_END = re.compile(r"(니깐|니까|까지|면|링크|다가|지만|면서|랑)$")
+
+
+def settle_subtitle_bounds(chunks: list[dict], keep_ranges, audio) -> int:
+    """
+    클립 안에서 자막이 바뀌는 자리를 앞말 소리가 줄어든 데로 옮긴다. 반환: 옮긴 수.
+    받아쓰기는 다음 낱말의 시작을 0.1~0.4초 이르게 적어서 자막이 말보다 먼저 바뀌었다. 손편집본 3편(C4624·C4645·C4646)은
+    같은 경계 132곳 중 112곳을 뒤로(중앙 0.2초, '…테니깐~' 처럼 끌면 0.3~0.4초) 밀었다. 손편집과의 차이 0.175 → 0.06초.
+    """
+    if audio is None or len(audio) < WHISPER_SR:
+        return 0
+    import numpy as np
+    fr = audio[:len(audio) // 160 * 160].reshape(-1, 160)
+    db = 10 * np.log10(np.maximum(np.convolve((fr * fr).mean(axis=1), np.ones(5) / 5, "same"), 1e-10))
+    moved = 0
+    for ks, _ke, ts, te in keep_ranges:
+        mine = [c for c in chunks if ts <= c["start_us"] < te]
+        want = []
+        for x, y in zip(mine, mine[1:]):
+            t = ks + (y["start_us"] - ts) / 1e6
+            drawn = bool(_DRAWN_END.search(x["text"].rstrip(",.?!~ ")))
+            mid, pull, reach = (0.28, 1.5, 0.5) if drawn else (0.13, 1.0, 0.4)
+            if x["text"] == "바로~~":                     # 제일 길게 끈다 → 이름 첫소리 바로 앞의 꺼진 데 (손편집 +0.4초)
+                mid, pull, reach = 0.45, 0.6, min(0.9, (y["end_us"] - y["start_us"]) / 1e6 - 0.4)
+            lv = db[int(t * 100):int((t + reach) * 100)]
+            if not len(lv):
+                want.append(y["start_us"])
+                continue
+            k = int(np.argmin(lv + pull * np.abs(np.arange(len(lv)) / 100 - mid) * 100))
+            while k > 0 and lv[k - 1] <= lv[k]:
+                k -= 1
+            want.append(snap_us_to_frame(y["start_us"] + k * 10_000))
+        # 뒤에서부터: 다음 자막이 너무 짧아지지 않게 (밀기 전 자리보다 앞으로는 안 감)
+        lim = te
+        for y, w in zip(mine[:0:-1], want[::-1]):
+            w = max(min(w, snap_us_to_frame(lim - MIN_SHOW_US)), y["start_us"])
+            moved += w > y["start_us"]
+            lim = y["start_us"] = w
+        for x, y in zip(mine, mine[1:]):
+            x["end_us"] = y["start_us"]
+    return moved
 
 
 def subtitle_coverage_report(chunks: list[dict],
@@ -7579,7 +7626,6 @@ async def process_video(
                     _aud = None              # 소리를 못 읽으면 최소 여유만
                 _before = sum(k[1] - k[0] for k in keep_ranges)
                 keep_ranges = extend_clip_tails(keep_ranges, _cut_ranges, _aud, duration)
-                _aud = None
                 _plus = sum(k[1] - k[0] for k in keep_ranges) - _before
                 if _plus > 0.05:
                     yield f"data: {json.dumps({'step': 'asr', 'msg': f'말끝 여유: 끝소리가 잘리지 않게 모두 {_plus:.1f}초 늘림'})}\n\n"
@@ -7588,6 +7634,10 @@ async def process_video(
                 _eff_script = "" if _takes_applied else script_text
                 sub_chunks = subtitle_chunks_for_timeline(raw_subs, keep_ranges, sub_chars,
                                                           _eff_script, _stats)
+                _n_sub = settle_subtitle_bounds(sub_chunks, keep_ranges, _aud)
+                _aud = None
+                if _n_sub:
+                    yield f"data: {json.dumps({'step': 'asr', 'msg': f'자막 바뀌는 자리를 말소리에 맞춰 {_n_sub}곳 옮김'})}\n\n"
                 if script_text:
                     n_fixed = _stats.get("corrected", 0)
                     yield f"data: {json.dumps({'step': 'asr', 'msg': f'대본 참고 철자 교정 {n_fixed}개 적용'})}\n\n"
@@ -8447,7 +8497,7 @@ if __name__ == "__main__":
         threading.Thread(target=_open, daemon=True).start()
 
         print("=" * 52)
-        print("  CapCut Agent 실행 중 (2026-12-25 · 손편집처럼 컷 끝·쉼 자르기 판)")
+        print("  CapCut Agent 실행 중 (2026-12-25 · 자막 위치·말끝 잘림 고친 판)")
         print(f"  브라우저에서 접속: {url}")
         print("  종료: 이 창에서 Ctrl+C")
         print("=" * 52, flush=True)

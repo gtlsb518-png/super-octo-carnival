@@ -314,4 +314,16 @@ assert 1.1 <= r[0][1] <= 1.3, r
 A = np.where((t_ > 1.45) & (t_ < 1.6), .06, np.where(t_ < 1.3, .3, .01)) * car        # 작은 끝말
 r = sv.extend_clip_tails([(0.2, 1.35, 0, 0)], [(0.2, 1.35, 0, 0)], A.astype(np.float32), 3.0)
 assert r[0][1] >= 1.6, r
+# 자막 바뀌는 자리 = 앞말 소리가 줄어든 데 (받아쓰기 시각 1.0 은 이르고 실제로는 1.2 에 꺼짐), 붙은 채로·너무 짧지 않게
+A = np.where((t_ > 1.18) & (t_ < 1.25), .002, .2) * car
+ch = [{"start_us": 0, "end_us": 1000000, "text": "올해 5월에"}, {"start_us": 1000000, "end_us": 2000000, "text": "나란히 투자했는데"}]
+assert sv.settle_subtitle_bounds(ch, [(0.0, 2.0, 0, 2000000)], A.astype(np.float32)) == 1
+assert 1150000 <= ch[1]["start_us"] <= 1260000 and ch[0]["end_us"] == ch[1]["start_us"] and ch[1]["end_us"] == 2000000, ch
+ch = [{"start_us": 0, "end_us": 1000000, "text": "가"}, {"start_us": 1000000, "end_us": 1310000, "text": "나"}]
+sv.settle_subtitle_bounds(ch, [(0.0, 1.31, 0, 1310000)], A.astype(np.float32))
+assert ch[1]["end_us"] - ch[1]["start_us"] >= 300000, ch
+assert sv.settle_subtitle_bounds(ch, [(0.0, 1.31, 0, 1310000)], None) == 0
+# 쉬지 않고 다음 말을 이어 한 클립: 끝말이 잘리지 않게 소리가 꺼진 데까지
+r = sv.snap_inner_cuts([(0.2, 1.0, 0, 0)], [(0.2, 2.8, 0, 0)], A.astype(np.float32))
+assert 1.17 <= r[0][1] <= 1.26, r
 print("NG 테이크 테스트 통과")
