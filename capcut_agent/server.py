@@ -2403,6 +2403,8 @@ def _one_chunk(a: str, b: str, score: int) -> bool:
         return True                      # '들고 / 있는', '갇혀 / 있던'
     if a == "한국" and b.startswith("시간") or a in ("삼각", "앤") or b == "앤":
         return True
+    if re.search(r"^(수|몇|\d).*[십백천만]$", a) and re.match(r"(대|명|개|번|곳|배|채|건|척|마리)(나|를|가|의|씩|도|로|만|은|는|이나)?$", b):
+        return True                      # '수만 / 대나'
     if a == "돈" and b.startswith("냄새") or a == "냄새" and re.match(r"(나는|진동하는)", b) or a == "바닥" and b.startswith("다지기"):
         return True
     return score <= 10 and len(a) >= 2 and b.startswith(_HEAD_NOUNS) and not _is_adnominal_word(a) \
@@ -2598,7 +2600,8 @@ def chunk_words_korean(words: list[dict], max_chars: int, tolerance: int = 3,
         cur: list[dict] = []
         for wi, wd in enumerate(prepared):
             if cur and "tl_start" in wd and "tl_end" in cur[-1] and \
-                    wd["tl_start"] - cur[-1]["tl_end"] >= gap_break_us:
+                    wd["tl_start"] - cur[-1]["tl_end"] >= gap_break_us and not \
+                    _one_chunk(cur[-1]["word"].strip(",.?!"), wd["word"].strip(",.?!"), 10):
                 units.append(cur)
                 cur = []
             cur.append(wd)
