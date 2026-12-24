@@ -7906,7 +7906,9 @@ async def process_video(
                                     cutouts, keep_ranges, broll_sections, b_log, b_sum,
                                     sub_y if (sub_y is not None and -1.0 < sub_y < 1.0) else None,
                                     main_gain_db=gain_db, split_audio=split_audio,
-                                    broll_cache=b_cache, broll_script_text=broll_script)
+                                    broll_cache=b_cache, broll_script_text=broll_script,
+                                    # SRT 와 똑같은 자막(시각까지). 안 넘기면 draft 가 받아쓰기 시각으로 다시 계산해서 자막 자리 맞춘 게 사라진다
+                                    subtitle_override=[dict(c) for c in sub_chunks] or None)
             # 자막 미리보기에서 수정 후 다시 만들 수 있게 이번 작업 정보를 보관
             _last_job.clear()
             _last_job.update({
@@ -8623,7 +8625,7 @@ if __name__ == "__main__":
         threading.Thread(target=_open, daemon=True).start()
 
         print("=" * 52)
-        print("  CapCut Agent 실행 중 (2026-12-25 · 완성 클립 끝말 검사 판)")
+        print("  CapCut Agent 실행 중 (2026-12-25 · 자막 자리 캡컷에 반영 판)")
         print(f"  브라우저에서 접속: {url}")
         print("  종료: 이 창에서 Ctrl+C")
         print("=" * 52, flush=True)
