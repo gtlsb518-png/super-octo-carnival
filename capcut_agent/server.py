@@ -2375,10 +2375,10 @@ _DP_CONJUNCTIONS = {"그리고", "그래서", "하지만", "그런데", "그러�
                     "한편", "즉", "따라서", "그러면", "특히", "결국", "근데"}
 
 
-# 끊는 자리 비용값 — 손편집본 8개에 맞춤 (2026-12-24, scratchpad/c4633/tune.py)
+# 끊는 자리 비용값 — 손편집본 8편에 맞춤 (2026-12-24, scratchpad/c4633/tune.py)
 _BRK = {"zero": 20.0, "adn": 4.0, "none": 2.2, "part": 1.0, "adn2": 0.0,
         "short0": 2.0, "short1": 0.7, "gen": 2.0, "adv": 3.0, "light": 4.0, "slack": 0.0,
-        "over": 0.28, "under": 0.5, "piece": 1.0, "subj": 0.6, "vadn": 1.0, "obj": 1.2}
+        "over": 0.28, "under": 0.5, "piece": 1.0, "subj": 0.6, "vadn": 1.0, "obj": 1.2, "rel": 4.0, "relobj": 0.0, "newsubj": 3.0, "adv2": 2.0, "conj": -1.5}
 # 뒤 서술어에 붙는 짧은 부사 — 뒤에서 끊으면 '콕 / 집어서', '가만 / 안 두겠다고' 처럼 갈라진다
 _TIGHT_ADVERBS = {"콕", "딱", "싹", "꼭", "잘", "못", "안", "더", "덜", "다", "가만", "꽉", "쭉", "확", "쏙", "톡톡", "바로", "직접", "다시", "크게"}
 
@@ -2386,7 +2386,7 @@ _TIGHT_ADVERBS = {"콕", "딱", "싹", "꼭", "잘", "못", "안", "더", "덜",
 _SHORT_ADNOMINAL = {"갈", "줄", "할", "볼", "쓸", "올", "살", "탈", "될", "간", "온", "준", "산", "된"}
 
 
-_HEAD_NOUNS = ("회사", "부품", "종목", "센서", "패턴", "관련주", "냄새", "포인트", "공장", "관절", "뉴스", "택시")
+_HEAD_NOUNS = ("회사", "부품", "종목", "센서", "패턴", "관련주", "냄새", "포인트", "공장", "관절", "뉴스", "택시", "모양")
 
 
 def _one_chunk(a: str, b: str, score: int) -> bool:
@@ -2401,10 +2401,21 @@ def _one_chunk(a: str, b: str, score: int) -> bool:
         return True
     if re.search(r"(고|혀|려|져|아|어)$", a) and re.match(r"있(는|던|을|고|지|어|다|잖|거)", b) and len(a) > 1:
         return True                      # '들고 / 있는', '갇혀 / 있던'
+    if a == "한국" and b.startswith("시간") or a in ("삼각", "앤") or b == "앤":
+        return True
     if a == "돈" and b.startswith("냄새") or a == "냄새" and re.match(r"(나는|진동하는)", b) or a == "바닥" and b.startswith("다지기"):
         return True
     return score <= 10 and len(a) >= 2 and b.startswith(_HEAD_NOUNS) and not _is_adnominal_word(a) \
         and not re.search(r"(을|를|은|는|이|가|에|의|로|랑|게|고|면|한|던|된|진)$", a)
+
+
+_REL_ARG = re.compile(r"(을|를|까지|으로|로|에|에서|게|통째로|직접|같이|먼저|이미)$")
+
+
+def _is_rel_verb(w: str) -> bool:
+    """'만드는' '사둔' '넣는' '줄' 처럼 뒤 이름을 꾸미는 서술어인가 ('작은' 같은 형용사·조사 '-는' 은 제외)."""
+    return w in _SHORT_ADNOMINAL or w in ("사둔", "쥔", "꺼낸", "만들", "손잡은") or \
+        (len(w) >= 2 and _is_adnominal_word(w) and w not in ("작은", "큰", "많은", "같은", "좋은", "있는", "없는"))
 
 
 def _dp_break_cost(words: list[dict], j: int, group_len: int) -> float:
@@ -2443,6 +2454,11 @@ def _dp_break_cost(words: list[dict], j: int, group_len: int) -> float:
     if _is_adnominal_word(last.rstrip(",.?!")):
         cost += _BRK["adn2"]             # '물린 / 사람들' 관형형 뒤
     core = last.rstrip(",.?!")
+    if core == "봐봐" and group_len >= 4:
+        cost -= 6.0                      # '차트 봐봐 / 지난달 천장이던'
+    if core in ("아", "자") or core in ("첫째", "둘째", "셋째", "넷째", "다섯째") and \
+            _group_len(words[j - 1:]) <= 16:      # 아/자 는 길이와 상관없이
+        cost += 8.0                      # '아, 살걸', '셋째, 로봇 몸을 만드는 곳' 은 이어서
     if score < 80:
         if core.endswith("의") and len(core) > 1:
             cost += _BRK["gen"]          # '중국의 / 보복 카드'
@@ -2460,6 +2476,14 @@ def _dp_break_cost(words: list[dict], j: int, group_len: int) -> float:
         if re.search(r"\d(%|퍼센트|배|만?원)$", core) and re.match(r"(넘게|이상|이하|가까이|정도|미만)", nx) \
                 or re.search(r"(하루|이틀|사흘|나흘|며칠|\d(일|주|달|년))$", core) and re.match(r"(연속|동안|내내|만에|치[를가은는]?$)", nx):
             cost += 12.0                 # '50% / 넘게', '사흘 / 연속으로' (C4645)
+        if core in ("이미", "먼저", "한꺼번에", "누가", "더") and score < 80:
+            cost += _BRK["adv2"]         # '회사는 / 이미 고객으로', '로봇을 / 한꺼번에 부리는' — 뒷말에 붙는다 (C4646)
+        if core == "잘" and prev == "더":
+            cost += 3.0                  # '누가 더 잘 만드냐가'
+        if core == "줄" and re.match(r"(원픽|히든)", nx):
+            cost -= 6.0                  # '구독자들한테 줄 / 원픽이야' (매 영상 같은 말, 손편집은 늘 여기서 끊음)
+        if re.search(r"(은|는|이|가)$", core) and len(core) > 1 and re.match(r"(없|있)", nx) and len(nx) <= 5:
+            cost += 2.0                  # '기사님은 / 없지만'
         if _one_chunk(core, nx, score):
             cost += 12.0                 # '핵심 / 부품을', '매수 / 타점부터', '이번 / 달' — 한 덩어리인 말
         if (nx in _SHORT_ADNOMINAL or len(nx) == 2 and _is_adnominal_word(nx)) and not last.endswith((",", ".", "?", "!")):
@@ -2469,9 +2493,52 @@ def _dp_break_cost(words: list[dict], j: int, group_len: int) -> float:
             cost += _BRK["obj"]          # '안전벨트를 / 확인하고'
         if re.search(r"(이|가|은|는|에서는|에서|랑|한테)$", core) and score >= 30:
             cost -= _BRK["subj"]         # 주어·자리말 뒤
+        # '감속기를 만드는 / 한국피아이엠이랑' — 목적어+꾸미는 말은 붙이고 그 뒤에서 끊는다 (손편집본 8개 공통)
+        if j >= 2 and group_len >= 5 and _is_rel_verb(core) and _REL_ARG.search(prev.rstrip(",.?!")):
+            cost += _BRK["rel"] - _BRK["adn"] if 0 < score <= 5 else 0.0
+        if _REL_ARG.search(core) and len(core) > 1 and _is_rel_verb(nxt.strip(",.?!")) and j + 1 < len(words):
+            cost += _BRK["relobj"]
+        # '저점은 올라오고 / 고점은 내려오면서' — 절이 끝나고 새 주어 앞
+        if re.search(r"(고|면서|니깐|니까|는데|지만|다가)$", core) and re.search(r"[가-힣](은|는|이|가)$", nxt) \
+                and not _is_adnominal_word(nxt) and group_len >= 6:
+            cost -= _BRK["newsubj"]
+        if core in ("한마디로", "그러니깐", "근데", "일단", "게다가"):
+            cost += _BRK["conj"]
+    if nxt.strip(",.?!") in ("오케이", "굿나잇", "가즈아", "콜") and j == len(words) - 1:
+        cost -= 6.0                      # '직접 만들어보자 / 오케이?'
     if group_len < 7 and score < 80 and not final_like:
         # 너무 짧은 조각에서 약한 신호로 끊지 않기
         cost += (7 - group_len) * (_BRK["short0"] if score <= 10 else _BRK["short1"])
+    return cost
+
+
+def _piece_cost(words: list[dict], i: int, j: int, length: int, max_chars: int, tolerance: int) -> float:
+    """words[i:j] 를 한 조각으로 쓰는 비용 (length = 글자 수)."""
+    n, hard = len(words), max_chars + tolerance
+    over = max(0.0, length - max_chars - _BRK["slack"])
+    cost = over * over * _BRK["over"]                    # 목표보다 긴 쪽 벌점
+    if length < max_chars:                       # 짧은 쪽은 약하게
+        cost += ((max_chars - length) / max_chars) ** 2 * _BRK["under"]
+    if length > hard + 2:
+        cost += (length - (hard + 2)) * 3.0
+    # 2~3글자 조각 방지. 단, 문장이 끝나고 나온 짧은 강조('놉')는 예외
+    prev_strong = i > 0 and (
+        words[i - 1]["word"][-1:] in ",.?!…" or
+        _is_verb_final_eo(words[i - 1]["word"].rstrip(",.?!")))
+    alone = j == i + 1 and words[i]["word"].rstrip(",.?!") in ("잠깐", "잠깐만", "자", "콜")      # 혼자 띄우는 말
+    if length <= 3 and n > 1 and not prev_strong:
+        cost += 0.4 if alone else 5.0
+    elif length <= 5 and n > 1 and not prev_strong:
+        cost += 0.4
+    if j < n:
+        cost += _dp_break_cost(words, j, length)
+    cost += _BRK["piece"]                        # 조각 수 벌점(과분할 방지)
+    # 글자에 비해 표시 시간이 너무 짧은 조각은 조금 피한다
+    if "tl_start" in words[i] and "tl_end" in words[j - 1]:
+        dur = (words[j - 1]["tl_end"] - words[i]["tl_start"]) / 1e6
+        excess = length - dur * 11.0
+        if excess > 0:
+            cost += excess * 0.08
     return cost
 
 
@@ -2499,30 +2566,7 @@ def _dp_chunk_unit(words: list[dict], max_chars: int, tolerance: int) -> list[li
                 break
             if dp[j] == INF:
                 continue
-            over = max(0.0, length - max_chars - _BRK["slack"])
-            cost = over * over * _BRK["over"]                    # 목표보다 긴 쪽 벌점
-            if length < max_chars:                       # 짧은 쪽은 약하게
-                cost += ((max_chars - length) / max_chars) ** 2 * _BRK["under"]
-            if length > hard + 2:
-                cost += (length - (hard + 2)) * 3.0
-            # 2~3글자 조각 방지. 단, 문장이 끝나고 나온 짧은 강조('놉')는 예외
-            prev_strong = i > 0 and (
-                words[i - 1]["word"][-1:] in ",.?!…" or
-                _is_verb_final_eo(words[i - 1]["word"].rstrip(",.?!")))
-            alone = j == i + 1 and words[i]["word"].rstrip(",.?!") in ("잠깐", "잠깐만", "자", "콜")      # 혼자 띄우는 말
-            if length <= 3 and n > 1 and not prev_strong:
-                cost += 0.4 if alone else 5.0
-            elif length <= 5 and n > 1 and not prev_strong:
-                cost += 0.4
-            if j < n:
-                cost += _dp_break_cost(words, j, length)
-            cost += _BRK["piece"]                        # 조각 수 벌점(과분할 방지)
-            # 글자에 비해 표시 시간이 너무 짧은 조각은 조금 피한다
-            if "tl_start" in words[i] and "tl_end" in words[j - 1]:
-                dur = (words[j - 1]["tl_end"] - words[i]["tl_start"]) / 1e6
-                excess = length - dur * 11.0
-                if excess > 0:
-                    cost += excess * 0.08
+            cost = _piece_cost(words, i, j, length, max_chars, tolerance)
             if cost + dp[j] < dp[i] - 1e-9:
                 dp[i] = cost + dp[j]
                 nxt[i] = j
@@ -3221,7 +3265,8 @@ def _script_units(script_text: str, min_syl: int = 4) -> list[dict]:
                 raw.append(cur); cur = []
             cur.append({"word": w.replace(MARK_WORD, ""), "syl": syl, "opt": MARK_WORD in w})
             # 문장부호 없이 이어 쓴 대본은 문장 끝말(-야 -어 -지 …)에서 나눈다
-            if re.search(r"[.?!,]['\")\]]*$", w) or _is_final_ending(w.replace(MARK_WORD, "")) \
+            # '부려야 해.'·'가르쳐야 하고,' 의 -야 는 끝말이 아니다 (C4646: 남은 '해.' 가 다음 문장에 붙어 다른 클립으로 감)
+            if re.search(r"[.?!,]['\")\]]*$", w) or _is_final_ending(w.replace(MARK_WORD, "")) and not _is_obligation(w.replace(MARK_WORD, "")) \
                     or re.search(r"(거야|거지|거든|잖아|[줄할갈볼릴]게)$", w):
                 raw.append(cur); cur = []
         if cur:
@@ -3230,6 +3275,9 @@ def _script_units(script_text: str, min_syl: int = 4) -> list[dict]:
     size = lambda ws: sum(len(w["syl"]) for w in ws) if any(not w["opt"] for w in ws) else 0
     units, buf = [], []
     for ws in raw:
+        if not buf and units and size(ws) < min_syl and re.search(r"[.?!]$", ws[-1]["word"]) and not re.search(r"[.?!,]$", units[-1][-1]["word"]):
+            units[-1] = units[-1] + ws       # 문장부호 없이 갈라진 짧은 끝말은 앞 문장 것
+            continue
         buf = buf + ws
         if size(buf) >= min_syl:
             units.append(buf); buf = []
@@ -3433,6 +3481,11 @@ def pick_sentence_takes(keep_ranges, segments, script_text, quiet=(), _units=Non
                                  "end": t0 + (t1 - t0) * (x + len(w["syl"])) / lost, "_n": side * 1000 + x})
                 x += len(w["syl"])
 
+    for ui, c in path:                          # 문장 끝말 표시 (아래 '해' 처리용)
+        o = sorted((w for w in c["out"] if w.get("_w", -1) >= 0), key=lambda w: w["_w"])
+        if len(o) >= 2 and o[-1]["_w"] == len(units[ui]["words"]) - 1:
+            o[-1]["_tail_of"] = o[-2]
+
     # ── 고른 구간 → 클립. 구간 안의 말은 전부 남긴다 (사이 쉼만 무음 컷대로 뺌) ──
     runs: list[dict] = []
     drop = {wi for _u, c in path for wi in c["cut"]}
@@ -3512,6 +3565,13 @@ def pick_sentence_takes(keep_ranges, segments, script_text, quiet=(), _units=Non
         mid = (w["start"] + w["end"]) / 2
         k = min(range(len(merged)), key=lambda i: max(merged[i][0] - mid, mid - merged[i][1], 0.0))
         buckets[k].append(w)
+    # 한두 글자 끝말이 다음 문장 클립 맨 앞에 붙었으면 앞 클립으로 (C4646 '한꺼번에 부려야 | 해 그래서 LG는' — 손편집: '부려야 해')
+    for k, ws in enumerate(buckets):
+        w = ws[0] if len(ws) >= 2 else None
+        if w and w.get("_tail_of") and len(_sound_syllables(w["word"])) <= 2:
+            kk = next((x for x in range(k) if any(v is w["_tail_of"] for v in buckets[x])), None)
+            if kk is not None and merged[k][0] - merged[kk][1] > 0.3:
+                ws.pop(0); buckets[kk].append(w)
     for (a, b, _ri), ws in zip(merged, buckets):
         a, b = snap_to_frame(a), snap_to_frame(b)
         if not ws or b - a < 0.1:
@@ -3640,12 +3700,12 @@ def extend_clip_tails(keep_ranges, all_ranges, audio, total: float):
     keep_ranges = snap_inner_cuts(keep_ranges, all_ranges, audio)
     out, cursor = [], 0
     step = int(0.02 * WHISPER_SR)
-    fade = -46.0                          # 이보다 작아지면 끝소리가 다 잦아든 것 = 이 영상 배경 소음 + 8dB (손편집 끝 81곳: -50 이면 30곳이 0.12초 넘게 길었음)
+    fade = -44.0                          # 이보다 작아지면 끝소리가 다 잦아든 것 = 이 영상 배경 소음 + 8dB (손편집 끝 81곳: -50 이면 30곳이 0.12초 넘게 길었음)
     if audio is not None and len(audio) > step * 50:
         import numpy as np
         fr = audio[:len(audio) // step * step].reshape(-1, step)
         db_all = 10 * np.log10(np.maximum((fr * fr).mean(axis=1), 1e-10))
-        fade = min(max(float(np.percentile(db_all, 10)) + 8.0, -46.0), -40.0)
+        fade = min(max(float(np.percentile(db_all, 10)) + 8.0, -44.0), -40.0)
     starts = sorted(k[0] for k in all_ranges)
     ends = [k[1] for k in all_ranges]
     for i, (a, b, _s, _e) in enumerate(keep_ranges):
@@ -3656,8 +3716,8 @@ def extend_clip_tails(keep_ranges, all_ranges, audio, total: float):
             ext = TAIL_MIN
             if audio is not None:
                 n, quiet, low = 0, 0, fade
-                if fade <= -46.0 and len(audio) > step * 50:     # 작게 말한 클립은 끝소리도 작다 → 더 조용해질 때까지 ('담고 있는 거지')
-                    low = min(max(float(np.percentile(db_all[int(a / 0.02):int(b / 0.02) + 1], 80)) - 28.0, -50.0), -46.0)
+                if fade <= -44.0 and len(audio) > step * 50:     # 작게 말한 클립은 끝소리도 작다 → 더 조용해질 때까지 ('담고 있는 거지')
+                    low = min(max(float(np.percentile(db_all[int(a / 0.02):int(b / 0.02) + 1], 80)) - 28.0, -48.0), -44.0)
                 while n * 0.02 < TAIL_MAX and quiet < 3:         # 0.06초 이어 조용하면 끝 (잠깐 작아졌다 다시 나는 끝소리까지)
                     k = int(b * WHISPER_SR) + n * step
                     fr = audio[k:k + step]
@@ -4413,6 +4473,13 @@ def dedupe_takes_no_script(keep_ranges, segments):
         "kept_clips": len(new_ranges), "dropped_clips": len(drop)}
 
 
+def _is_name_call(words: list[dict]) -> bool:
+    """'바로 씨메스로보틱스야' 처럼 종목 이름만 부르는 클립인가. 손편집본은 전부 '바로~~ / ○○야!' 로 나눈다."""
+    ws = [w["word"].strip(",.?!~ ") for w in words]
+    return len(ws) == 2 and ws[0] == "바로" and len(ws[1]) >= 4 and ws[1].endswith("야") \
+        and not ws[1].endswith(("거야", "때문이야", "이거야", "그거야"))
+
+
 def subtitle_chunks_for_timeline(segments: list[dict],
                                  keep_ranges: list[tuple[float, float, int, int]],
                                  max_chars: int = MAX_SUBTITLE_CHARS,
@@ -4485,7 +4552,7 @@ def subtitle_chunks_for_timeline(segments: list[dict],
         # ── 클립 안에서 문장 단위로 끊는다 (손편집본과 동일) ──────
         # 손편집본 기준: 클립당 자막 평균 2.2개, 한 조각 0.27~1.83초, 글자 9자 안팎.
         # 자막은 클립 경계를 넘지 않고, 조각은 전부 한 줄이다.
-        groups = chunk_words_korean(words, max_chars)
+        groups = [[words[0]], words[1:]] if _is_name_call(words) else chunk_words_korean(words, max_chars)
         # 클립이 짧으면 조각 수를 줄인다 — 0.07초짜리 자막이 우수수 지나가지 않게
         if groups:
             groups = limit_groups(groups, max(1, (clip_end - clip_start) // MIN_SHOW_US))
@@ -4515,10 +4582,15 @@ def subtitle_chunks_for_timeline(segments: list[dict],
             bounds.append(b)
         bounds.append(clip_end)
 
+        name_call = _is_name_call(words)
         clip_out: list[dict] = []
         for gi, g in enumerate(groups):
             s, e = bounds[gi], bounds[gi + 1]
             text = strip_periods(" ".join(w["word"] for w in g))
+            if name_call:                      # '바로~~' / '씨메스로보틱스야!'
+                text = "바로~~" if gi == 0 else text.rstrip("!?") + "!"
+            elif not out and gi == 0 and text in ("잠깐,", "잠깐"):
+                text = "잠깐!"                 # 영상 첫마디 — 손편집본은 전부 느낌표
             if not text:                       # 빈 조각은 자막을 만들지 않는다 ("..." 안 씀)
                 continue
             if e - s < MIN_DUR_US and clip_out:
@@ -8363,7 +8435,7 @@ if __name__ == "__main__":
         threading.Thread(target=_open, daemon=True).start()
 
         print("=" * 52)
-        print("  CapCut Agent 실행 중 (2026-12-24 밤 · 이어지는 자리·끝소리·자막 나누기 점검 판)")
+        print("  CapCut Agent 실행 중 (2026-12-24 심야 · 손편집처럼 자막 나누기 판)")
         print(f"  브라우저에서 접속: {url}")
         print("  종료: 이 창에서 Ctrl+C")
         print("=" * 52, flush=True)

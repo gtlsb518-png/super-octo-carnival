@@ -295,4 +295,14 @@ assert abs(sv.snap_inner_cuts([(1.6, 3.0, 0, 0)], [(1.6, 3.0, 0, 0)], A)[0][0] -
 w = sv.unstretch_word({"word": "차트", "start": 1.4, "end": 3.2}, [(0, 1.8), (3.0, 4.0)])
 assert w["start"] == 3.0
 assert sv.unstretch_word({"word": "바로", "start": 1.0, "end": 1.4}, [(0, 1.2), (1.3, 4.0)])["start"] == 1.0
+# ── C4646 편집본 ── 끝말 '해' 는 앞 문장 클립에
+k, s = make([(0.0, W("일을 가르쳐야 하고 수백 대를 한꺼번에 부려야")), (15.0, W("해 그래서 엘지는 아예 로봇 천 대를 모아놓고"))])
+nk, ns, st = sv.pick_sentence_takes(k, s, "일을 가르쳐야 하고, 수백 대를 한꺼번에 부려야 해. 그래서 엘지는 아예 로봇 천 대를 모아놓고.")
+assert len(ns) == 1 or (ns[0]["text"].rstrip(".").endswith("부려야 해") and ns[1]["text"].startswith("그래서")), ns
+# 종목 이름만 부르는 클립 = '바로~~ / ○○야!', 첫마디 = '잠깐!'
+sg = [{"start": 0.0, "end": 2.0, "text": "잠깐, 평생 싸우던 삼성이랑", "words": [{"word": "잠깐,", "start": 0, "end": .4}, {"word": "평생", "start": .5, "end": .9}, {"word": "싸우던", "start": .9, "end": 1.4}, {"word": "삼성이랑", "start": 1.4, "end": 2.0}]},
+      {"start": 5.0, "end": 7.5, "text": "바로 씨메스로보틱스야", "words": [{"word": "바로", "start": 5.0, "end": 5.8}, {"word": "씨메스로보틱스야", "start": 6.2, "end": 7.4}]}]
+got = [x["text"] for x in sv.subtitle_chunks_for_timeline(sg, [(0, 2.0, 0, 2000000), (5.0, 7.5, 2000000, 4500000)], 10, "", {})]
+assert got[0] == "잠깐!" and got[-2:] == ["바로~~", "씨메스로보틱스야!"], got
+assert not sv._is_name_call([{"word": "바로"}, {"word": "그다음이야"}, {"word": "근데"}])
 print("NG 테이크 테스트 통과")
