@@ -2917,7 +2917,9 @@ def split_slow_clips(keep_ranges, segments, spans, audio):
         for i, k in enumerate(keep_ranges):
             if k[1] > t0 + 0.02 and k[0] < t1 - 0.02 and k[1] - k[0] >= 1.4:
                 n = sum(len(_sound_syllables(w["word"])) for w in (segments[i].get("heard") or segments[i].get("words") or []))
-                if n < 5.4 * (k[1] - k[0]):
+                ws = segments[i].get("heard") or segments[i].get("words") or []
+                lead = min((w["start"] for w in ws), default=k[0]) - k[0]      # 말이 안 적힌 앞소리 (C4646 'LG 로봇의 손이랑' 앞 0.6초)
+                if n < 5.4 * (k[1] - k[0]) or lead >= 0.4:
                     slow.add(i)
     rs, ss, made = [], [], 0
     for i, (k, sg) in enumerate(zip(keep_ranges, segments)):
@@ -7065,6 +7067,10 @@ async def process_video(
     # 자막 글자 수: 0 이하면 '자동' → 화면 비율(숏츠/롱폼)에 맞는 권장값
     auto_chars = not (max_sub_chars and max_sub_chars > 0)
     sub_chars = resolve_sub_chars(max_sub_chars, ratio)
+    if not auto_chars and ratio == "9:16":
+        # 화면의 글자 수(기본 12)는 '한 줄 최대'다. 줄 나누기가 노리는 길이는 그보다 2자 짧게 잡아야
+        # 손편집본(중앙 9자, 상위 10% 12자)과 맞는다 (손편집본 8개 일치: 12 그대로 71.0% → 10 으로 75.9%)
+        sub_chars = max(sub_chars - 2, 6)
 
     async def event_stream() -> AsyncGenerator[str, None]:
         if _job_running["on"]:
@@ -8220,7 +8226,7 @@ if __name__ == "__main__":
         threading.Thread(target=_open, daemon=True).start()
 
         print("=" * 52)
-        print("  CapCut Agent 실행 중 (2026-12-24 · 바로 다시 말한 엔지·작은 끝말·말한 대로 자막 판)")
+        print("  CapCut Agent 실행 중 (2026-12-24 저녁 · 자막 줄 나누기 12자 맞춤 판)")
         print(f"  브라우저에서 접속: {url}")
         print("  종료: 이 창에서 Ctrl+C")
         print("=" * 52, flush=True)
